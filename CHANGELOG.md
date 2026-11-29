@@ -1,5 +1,20 @@
 # FKColorOS 更新日志
 
+## v1.6.2 · 2026-11-29
+
+版本号 1.6.2（192），纯 64 位（arm64-v8a），签名方案 V2 + V3。**修复文件管理「隐藏安全访问提示」在新版宿主上失效，并把定位改成版本通用。**
+
+### 修复
+
+- **文件管理 17.12.4 上「隐藏安全访问提示」失效**：宿主把安全访问提示卡片的 helper 类从 `hn.d` 换成了 `sp.d`，候选表里没有它 ⇒ 形状校验一个都不命中 ⇒ `install()` 只留一条 WARN 就返回。判定方法本身**没变**：仍是 `sp.d#l(FragmentActivity, boolean) -> boolean`，方法体仍打 `shouldShowCard=` 日志（tag `PickerSecureAccessHelper`），全 APK（5 dex / 39,150 类）里该形状仍唯一，卡片工厂 `c(ViewGroup, FragmentActivity, boolean, o10.l)` 仍与它同类、返回 `tp.d extends FrameLayout`，两个 Picker 页（分类 / 最近）也仍只经由 `c()` 调 `l()`。
+
+### 改动
+
+- 定位从「候选类名 + 形状校验」两层改为**三级**：① 已知版本类名候选（`sp.d` 新版在前）→ ② DexKit 按方法体内 `shouldShowCard=` 指纹串 + 返回 boolean 定位 → ③ DexKit 按全 APK 唯一的 `(FragmentActivity, boolean)Z` 形状定位（多义时用「同类带卡片工厂」唯一化，仍不唯一则放弃，宁可不装也不乱挂）。
+- ②③ 只在 ① 全不中时触发，且跑在独立后台线程（`fkcoloros-fm-locate`）：已知版本零额外开销，未知版本也不会拖慢文件管理器冷启动（同步跑 DexKit 要为 36 MB dex 建索引，几百毫秒）。
+- 钩子装不上由 WARN 改回 ERROR（真故障），安装日志带上「定位来源」，排查时一眼能看出走的是类名还是 DexKit。
+- 方案与实证记录：`docs/文件管理-隐藏安全访问提示-适配与版本通用性.md`。
+
 ## v1.6.1 · 2026-11-28
 
 版本号 1.6.1（191），纯 64 位（arm64-v8a），签名方案 V2 + V3。**仅日志语义与诊断额度修正，无功能行为变化。**
