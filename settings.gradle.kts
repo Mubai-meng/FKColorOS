@@ -9,8 +9,16 @@ pluginManagement {
                 includeGroupByRegex("androidx.*")
             }
         }
-        maven("https://maven.aliyun.com/repository/public")
-        mavenCentral()
+        // GitHub Actions 的 runner 在 Azure 海外区，访问 aliyun 国内镜像会间歇性返回 502，
+        // 表现为插件"明明存在却 was not found"（Gradle 只报找不到，不报 502，极难定位）。
+        // Actions 会自动注入 CI=true，据此把官方源提到前面；本地仍优先 aliyun 加速。
+        if (System.getenv("CI").isNullOrBlank()) {
+            maven("https://maven.aliyun.com/repository/public")
+            mavenCentral()
+        } else {
+            mavenCentral()
+            maven("https://maven.aliyun.com/repository/public")
+        }
         gradlePluginPortal()
         maven("https://jitpack.io")
         maven("https://api.xposed.info")
@@ -54,8 +62,14 @@ dependencyResolutionManagement {
             content { includeGroup("com.highcapable.kavaref") }
         }
         google()
-        maven("https://maven.aliyun.com/repository/public")
-        mavenCentral()
+        // 与 pluginManagement 同理：CI 上 aliyun 不稳定，官方源优先。
+        if (System.getenv("CI").isNullOrBlank()) {
+            maven("https://maven.aliyun.com/repository/public")
+            mavenCentral()
+        } else {
+            mavenCentral()
+            maven("https://maven.aliyun.com/repository/public")
+        }
         maven("https://jitpack.io")
         maven("https://api.xposed.info")
         // 详情请前往：https://github.com/HighCapable/maven-repository
