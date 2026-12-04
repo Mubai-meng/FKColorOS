@@ -34,29 +34,45 @@ jobs:
       - name: 检查签名密钥（可选）
         id: sign
         env:
+          BUNDLE_BASE64: ${{ secrets.SIGNING_BUNDLE_BASE64 }}
           KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          missing=0
-          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
-            if [ -z "${!name}" ]; then
-              echo "::notice::未配置 $name，本次使用 Gradle 默认 debug 签名"
-              missing=1
-            fi
-          done
-          if [ "$missing" -eq 0 ]; then
-            echo "have=yes" >> "$GITHUB_OUTPUT"
+          # debug 包只要求能装能跑：没有 Secret 就退回 AGP 默认 debug 签名，不中断。
+          mode=""
+          if [ -n "$BUNDLE_BASE64" ]; then
+            mode="bundle"
           else
-            echo "have=no" >> "$GITHUB_OUTPUT"
+            have_all=1
+            for v in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+              [ -n "${!v}" ] || have_all=0
+            done
+            [ "$have_all" -eq 1 ] && mode="legacy"
           fi
+          if [ -z "$mode" ]; then
+            echo "::notice::未配置签名 Secret，本次用 Gradle 默认 debug 签名（装不上正式版，属预期）"
+            echo "mode=none" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          src="$KEYSTORE_BASE64"
+          [ "$mode" = "bundle" ] && src="$BUNDLE_BASE64"
+          if printf '%s' "$src" | grep -q 'BEGIN'; then
+            echo "::error::Secret 里含 PEM 头部；这里要的是 base64（.jks 或其 tar.gz），单行无换行"; exit 1
+          fi
+          printf '%s' "$src" | base64 --decode > "$RUNNER_TEMP/probe.bin" 2>/dev/null || {
+            echo "::error::base64 解码失败，Secret 内容不完整或含非法字符"; exit 1; }
+          probe_size="$(stat -c %s "$RUNNER_TEMP/probe.bin")"
+          [ "$probe_size" -ge 100 ] || { echo "::error::解码后只有 ${probe_size} 字节，内容不完整"; exit 1; }
+          echo "mode=${mode} 解码后 ${probe_size} 字节"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
 
-      # 签名信息只在 runner 工作区落地，仓库里 keystore/ 始终是忽略状态。
       - name: 还原签名文件
-        if: steps.sign.outputs.have == 'yes'
+        if: steps.sign.outputs.mode != 'none'
         env:
+          BUNDLE_BASE64: ${{ secrets.SIGNING_BUNDLE_BASE64 }}
           KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
@@ -64,17 +80,23 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          mkdir -p keystore
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > keystore/guanhaoyun.jks
+          if [ "${{ steps.sign.outputs.mode }}" = "bundle" ]; then
+            printf '%s' "$BUNDLE_BASE64" | base64 --decode | tar -xzf - -C .
+            echo "已从 SIGNING_BUNDLE_BASE64 还原 keystore/（推荐方式）"
+          else
+            mkdir -p keystore
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > keystore/guanhaoyun.jks
+            {
+              printf 'storeFile=../keystore/guanhaoyun.jks\n'
+              printf 'storePassword=%s\n' "$STORE_PASSWORD"
+              printf 'keyAlias=%s\n' "$KEY_ALIAS"
+              printf 'keyPassword=%s\n' "$KEY_PASSWORD"
+            } > keystore/keystore.properties
+            echo "已从四项 Secret 还原 keystore/"
+          fi
           test -s keystore/guanhaoyun.jks
-          {
-            printf 'storeFile=../keystore/guanhaoyun.jks\n'
-            printf 'storePassword=%s\n' "$STORE_PASSWORD"
-            printf 'keyAlias=%s\n' "$KEY_ALIAS"
-            printf 'keyPassword=%s\n' "$KEY_PASSWORD"
-          } > keystore/keystore.properties
-          echo "签名文件已就位（$(stat -c %s keystore/guanhaoyun.jks) 字节）"
-
+          grep -q '^storePassword=..*' keystore/keystore.properties
+          echo "keystore=$(stat -c %s keystore/guanhaoyun.jks) 字节，properties 已生成（内容不回显）"
       - name: 确认 Android SDK 平台
         run: |
           set -euo pipefail

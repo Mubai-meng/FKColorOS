@@ -40,25 +40,55 @@ jobs:
         uses: actions/checkout@v4
 
       - name: 校验签名密钥已配置
+        id: sign
         env:
+          BUNDLE_BASE64: ${{ secrets.SIGNING_BUNDLE_BASE64 }}
           KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          missing=0
-          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
-            if [ -z "${!name}" ]; then
-              echo "::error::缺少仓库 Secret：$name（需配置 SIGNING_KEYSTORE_BASE64 / SIGNING_STORE_PASSWORD / SIGNING_KEY_ALIAS / SIGNING_KEY_PASSWORD）"
-              missing=1
+          # 只在"有没有值 / 形态对不对"层面判断，绝不回显密钥内容。
+          # 支持两种配法：① 单 Secret 打包（推荐）② 传统四项
+          mode=""
+          if [ -n "$BUNDLE_BASE64" ]; then
+            mode="bundle"
+          else
+            missing=()
+            [ -n "$KEYSTORE_BASE64" ] || missing+=(SIGNING_KEYSTORE_BASE64)
+            [ -n "$STORE_PASSWORD" ]  || missing+=(SIGNING_STORE_PASSWORD)
+            [ -n "$KEY_ALIAS" ]       || missing+=(SIGNING_KEY_ALIAS)
+            [ -n "$KEY_PASSWORD" ]    || missing+=(SIGNING_KEY_PASSWORD)
+            if [ "${#missing[@]}" -gt 0 ]; then
+              echo "::error::没有可用的签名 Secret。推荐只配一个 SIGNING_BUNDLE_BASE64；或配齐四项。当前缺：${missing[*]}"
+              echo "最省事的做法：Settings -> Secrets and variables -> Actions -> New repository secret"
+              echo "  Name : SIGNING_BUNDLE_BASE64"
+              echo "  Value: 仓库里 _ci_secrets/signing_bundle_b64.txt 的全部内容（单行 3024 字符）"
+              echo "若走四项方式，常见坑：名称大小写/空格不符、加到了 Codespaces 而不是 Actions、fork 来的仓库不继承 Secret、加完后期盼 rerun 旧 run（必须新发起 run）。"
+              exit 1
             fi
-          done
-          [ "$missing" -eq 0 ]
+            mode="legacy"
+          fi
 
-      # 签名信息只在 runner 工作区落地，仓库里 keystore/ 始终是忽略状态。
+          src="$KEYSTORE_BASE64"
+          [ "$mode" = "bundle" ] && src="$BUNDLE_BASE64"
+          if printf '%s' "$src" | grep -q 'BEGIN'; then
+            echo "::error::Secret 里含 PEM 头部；这里要的是 base64（.jks 文件或其 tar.gz），单行、无换行"
+            exit 1
+          fi
+          printf '%s' "$src" | base64 --decode > "$RUNNER_TEMP/probe.bin" 2>/dev/null || {
+            echo "::error::base64 解码失败，Secret 内容不完整或含非法字符（常见于复制被截断）"; exit 1; }
+          probe_size="$(stat -c %s "$RUNNER_TEMP/probe.bin")"
+          if [ "$probe_size" -lt 100 ]; then
+            echo "::error::解码后只有 ${probe_size} 字节，Secret 内容不完整"; exit 1
+          fi
+          echo "mode=${mode} 解码后 ${probe_size} 字节"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+
       - name: 还原签名文件
         env:
+          BUNDLE_BASE64: ${{ secrets.SIGNING_BUNDLE_BASE64 }}
           KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
@@ -66,17 +96,23 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          mkdir -p keystore
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > keystore/guanhaoyun.jks
+          if [ "${{ steps.sign.outputs.mode }}" = "bundle" ]; then
+            printf '%s' "$BUNDLE_BASE64" | base64 --decode | tar -xzf - -C .
+            echo "已从 SIGNING_BUNDLE_BASE64 还原 keystore/（推荐方式）"
+          else
+            mkdir -p keystore
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > keystore/guanhaoyun.jks
+            {
+              printf 'storeFile=../keystore/guanhaoyun.jks\n'
+              printf 'storePassword=%s\n' "$STORE_PASSWORD"
+              printf 'keyAlias=%s\n' "$KEY_ALIAS"
+              printf 'keyPassword=%s\n' "$KEY_PASSWORD"
+            } > keystore/keystore.properties
+            echo "已从四项 Secret 还原 keystore/"
+          fi
           test -s keystore/guanhaoyun.jks
-          {
-            printf 'storeFile=../keystore/guanhaoyun.jks\n'
-            printf 'storePassword=%s\n' "$STORE_PASSWORD"
-            printf 'keyAlias=%s\n' "$KEY_ALIAS"
-            printf 'keyPassword=%s\n' "$KEY_PASSWORD"
-          } > keystore/keystore.properties
-          echo "签名文件已就位（$(stat -c %s keystore/guanhaoyun.jks) 字节）"
-
+          grep -q '^storePassword=..*' keystore/keystore.properties
+          echo "keystore=$(stat -c %s keystore/guanhaoyun.jks) 字节，properties 已生成（内容不回显）"
       - name: 确认 Android SDK 平台
         run: |
           set -euo pipefail
@@ -126,7 +162,7 @@ jobs:
 
       - name: 构建 release APK
         run: |
-          set -o pipefail
+          set -euo pipefail
           chmod +x gradlew
           ./gradlew :app:assembleRelease --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-release.log"
 
@@ -160,6 +196,29 @@ jobs:
           retention-days: ${{ inputs.retention_days }}
           if-no-files-found: error
 
+      # 说明文本用 shell 拼装后走 body_path，避免 inputs 直接拼进 YAML 时被特殊字符破坏。
+      - name: 生成 Release 说明
+        env:
+          USER_NOTES: ${{ inputs.release_notes }}
+          VER_NAME: ${{ steps.version.outputs.name }}
+          VER_CODE: ${{ steps.version.outputs.code }}
+          APK_SIZE: ${{ steps.apk.outputs.size }}
+          APK_SHA: ${{ steps.apk.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          if [ -n "${USER_NOTES}" ]; then
+            printf '%s\n' "${USER_NOTES}" > "$RUNNER_TEMP/notes.md"
+            printf '\n' >> "$RUNNER_TEMP/notes.md"
+          else
+            printf 'FKColorOS v%s 正式版构建。\n\n' "${VER_NAME}" > "$RUNNER_TEMP/notes.md"
+          fi
+          {
+            printf -- '- versionCode：`%s`\n' "${VER_CODE}"
+            printf -- '- 签名：V2 + V3（V1 / V4 关闭），同一密钥可直接覆盖安装\n'
+            printf -- '- 文件大小：%s 字节\n' "${APK_SIZE}"
+            printf -- '- SHA-256：`%s`\n' "${APK_SHA}"
+          } >> "$RUNNER_TEMP/notes.md"
+
       - name: 创建 GitHub 正式 Release
         if: inputs.publish_release
         uses: softprops/action-gh-release@v2
@@ -169,13 +228,7 @@ jobs:
           prerelease: false
           draft: ${{ inputs.draft }}
           fail_on_unmatched_files: true
-          body: |
-            ${{ inputs.release_notes }}
-
-            - versionCode：`${{ steps.version.outputs.code }}`
-            - 签名：V2 + V3（V1 / V4 关闭），同一密钥可直接覆盖安装
-            - 文件大小：${{ steps.apk.outputs.size }} 字节
-            - SHA-256：`${{ steps.apk.outputs.sha256 }}`
+          body_path: ${{ runner.temp }}/notes.md
           files: app/build/outputs/apk/release/*.apk
 
       - name: 构建日志（失败时保留）
