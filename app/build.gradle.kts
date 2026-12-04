@@ -53,10 +53,17 @@ android {
             enableV3Signing = true
             enableV4Signing = null
 
-            storeFile = file(rootProject.extra.get("storeFile") as String)
-            storePassword = rootProject.extra.get("storePassword") as String
-            keyAlias = rootProject.extra.get("keyAlias") as String
-            keyPassword = rootProject.extra.get("keyPassword") as String
+            // 签名信息缺失（keystore/keystore.properties 不存在，例如未配 Secret 的 CI）时
+            // 不覆盖任何字段：assembleDebug 退回 AGP 默认 debug 签名照常出包；
+            // release 由下方的 taskGraph 检查直接报错，绝不允许被静默签成 Android Debug 证书
+            // （那会产出装不上正式版、也无法覆盖安装的假正式包）。
+            val kStoreFile = rootProject.extra.get("storeFile") as String?
+            if (kStoreFile != null) {
+                storeFile = file(kStoreFile)
+                storePassword = rootProject.extra.get("storePassword") as String?
+                keyAlias = rootProject.extra.get("keyAlias") as String?
+                keyPassword = rootProject.extra.get("keyPassword") as String?
+            }
         }
     }
     buildTypes {
@@ -236,4 +243,25 @@ fun readVersion(): AppVersionInfo {
     val name = properties.getProperty("versionName", "1.0.0")
     println("buildVersion -> $name($code) [read-only]")
     return AppVersionInfo(name, code)
+}
+
+// ---------------------------------------------------------------------------
+// release 签名守卫（2026-12-04）
+// keystore/keystore.properties 缺失时，AGP 会把 release 静默签成 "Android Debug"
+// 证书（实证：apksigner 报 CN=Android Debug），这种包装不上已装的正式版，
+// 也不能当正式版分发。这里在打包前直接失败，避免产出"假正式包"。
+// debug 构建不受影响，仍可退回默认签名出包。
+// ---------------------------------------------------------------------------
+tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }.configureEach {
+    doFirst {
+        val storeFile = rootProject.extra.get("storeFile") as String?
+        if (storeFile.isNullOrBlank()) {
+            throw GradleException(
+                "release 缺少签名配置：未找到 keystore/keystore.properties。" +
+                    "本地请自备该文件，CI 请配置 SIGNING_KEYSTORE_BASE64 / " +
+                    "SIGNING_STORE_PASSWORD / SIGNING_KEY_ALIAS / SIGNING_KEY_PASSWORD。" +
+                    "拒绝用 Android Debug 证书冒充正式签名。"
+            )
+        }
+    }
 }

@@ -29,7 +29,10 @@ jobs:
       - name: 检出源码
         uses: actions/checkout@v4
 
-      - name: 校验签名密钥已配置
+      # debug 包只需能装能跑，不必和正式版同签名 ⇒ 签名 Secret 是可选的。
+      # 配了就还原成正式签名（便于覆盖安装验证），没配就退回 AGP 默认 debug 签名。
+      - name: 检查签名密钥（可选）
+        id: sign
         env:
           KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
@@ -40,14 +43,19 @@ jobs:
           missing=0
           for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
             if [ -z "${!name}" ]; then
-              echo "::error::缺少仓库 Secret：$name（需配置 SIGNING_KEYSTORE_BASE64 / SIGNING_STORE_PASSWORD / SIGNING_KEY_ALIAS / SIGNING_KEY_PASSWORD）"
+              echo "::notice::未配置 $name，本次使用 Gradle 默认 debug 签名"
               missing=1
             fi
           done
-          [ "$missing" -eq 0 ]
+          if [ "$missing" -eq 0 ]; then
+            echo "have=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "have=no" >> "$GITHUB_OUTPUT"
+          fi
 
       # 签名信息只在 runner 工作区落地，仓库里 keystore/ 始终是忽略状态。
       - name: 还原签名文件
+        if: steps.sign.outputs.have == 'yes'
         env:
           KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
@@ -116,7 +124,7 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-debug.log"
 
-      - name: 校验签名（V2 + V3）
+      - name: 校验签名
         run: |
           set -euo pipefail
           SDK="${ANDROID_SDK_ROOT}"
@@ -124,8 +132,12 @@ jobs:
           APK="$(ls app/build/outputs/apk/debug/*.apk | head -1)"
           echo "APK: $APK"
           "$BUILD_TOOLS/apksigner" verify --print-certs "$APK"
-          echo "--- 低 SDK 区间（可同时看到 v2=true / v3=true）---"
-          "$BUILD_TOOLS/apksigner" verify --min-sdk-version 24 --max-sdk-version 29 "$APK"
+          if [ "${{ steps.sign.outputs.have }}" = "yes" ]; then
+            echo "--- 低 SDK 区间（正式密钥，可同时看到 v2=true / v3=true）---"
+            "$BUILD_TOOLS/apksigner" verify --min-sdk-version 24 --max-sdk-version 29 "$APK"
+          else
+            echo "本次使用 AGP 默认 debug 签名，不做 V2/V3 双方案断言"
+          fi
 
       - name: 上传 APK 产物
         if: inputs.upload_artifact

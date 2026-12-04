@@ -1839,7 +1839,7 @@
     <string name="market_cap_summary">Range 2-10. Installing tasks occupy worker slots; extra headroom keeps downloads running while an app installs</string>
     <string name="market_category_install">Install</string>
     <string name="market_parallel_install">Allow parallel installs</string>
-    <string name="market_parallel_install_summary">Raise the app's max parallel install count (default 1) so the install queue drains faster; download decoupling does not depend on it</string>
+    <string name="market_parallel_install_summary">Raise the app\'s max parallel install count (default 1) so the install queue drains faster; download decoupling does not depend on it</string>
     <string name="market_max_install">Max parallel installs</string>
     <string name="market_max_install_summary">Range 1-8. Higher values drain the install queue faster at the cost of storage and heat; set back to 1 if installs fail</string>
 </resources>
