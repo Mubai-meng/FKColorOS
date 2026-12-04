@@ -7,6 +7,14 @@ name: release
 on:
   workflow_dispatch:
     inputs:
+      version_name:
+        description: "构建 APK 版本名（留空=读 app/version.properties，例 1.6.3）"
+        type: string
+        default: ""
+      version_code:
+        description: "构建 APK versionCode（留空=读 app/version.properties；正整数，须大于已发布值）"
+        type: string
+        default: ""
       publish_release:
         description: "是否创建 GitHub 正式 Release（否则只上传 Actions 产物）"
         type: boolean
@@ -15,6 +23,14 @@ on:
         description: "Release 先存为草稿（推荐：勾选后人工核对再发布）"
         type: boolean
         default: true
+      tag_name:
+        description: "Release 标签（留空=FKColorOS_v<版本名>）"
+        type: string
+        default: ""
+      release_title:
+        description: "发行版标题（留空=FKColorOS v<版本名>）"
+        type: string
+        default: ""
       release_notes:
         description: "Release 说明（留空则该 Release 正文只列版本与校验信息）"
         type: string
@@ -148,14 +164,51 @@ jobs:
 
       - name: 读取版本号
         id: version
+        env:
+          IN_NAME: ${{ inputs.version_name }}
+          IN_CODE: ${{ inputs.version_code }}
         run: |
           set -euo pipefail
-          version_name="$(grep -E '^versionName=' app/version.properties | cut -d= -f2- | tr -d '\r')"
-          version_code="$(grep -E '^versionCode=' app/version.properties | cut -d= -f2- | tr -d '\r')"
+          file_name="$(grep -E '^versionName=' app/version.properties | cut -d= -f2- | tr -d '\r')"
+          file_code="$(grep -E '^versionCode=' app/version.properties | cut -d= -f2- | tr -d '\r')"
+
+          # 工作流输入优先；留空则回落到 app/version.properties（不改变原有行为）
+          # 经 env 传入而非直接内插，避免输入里的引号/美元符破坏脚本
+          in_name="$(printf '%s' "${IN_NAME:-}" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          in_code="$(printf '%s' "${IN_CODE:-}" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+
+          version_name="${in_name:-$file_name}"
+          version_code="${in_code:-$file_code}"
+
+          # beta 判断放在格式校验之前，否则 1.6.3-beta 会先被正则拦下，提示不如"是 beta 版本号"直观
           if printf '%s' "$version_name" | grep -q -- '-beta'; then
             echo "::error::versionName=$version_name 是 beta 版本号，正式发布请先用干净版本号"
             exit 1
           fi
+          if ! printf '%s' "$version_name" | grep -Eq '^[0-9]+(\.[0-9]+){2,3}$'; then
+            echo "::error::versionName 非法：'$version_name'（要求三段式形如 1.6.3，仅数字与点）"
+            exit 1
+          fi
+          if ! printf '%s' "$version_code" | grep -Eq '^[1-9][0-9]{0,9}$'; then
+            echo "::error::versionCode 非法：'$version_code'（要求正整数）"
+            exit 1
+          fi
+
+          if [ "$version_name" != "$file_name" ] || [ "$version_code" != "$file_code" ]; then
+            echo "用工作流输入覆盖 version.properties：$file_name ($file_code) -> $version_name ($version_code)"
+            printf 'versionCode=%s\nversionName=%s\n' "$version_code" "$version_name" > app/version.properties
+          else
+            echo "版本号取自 app/version.properties，未覆盖"
+          fi
+
+          # 回读确认真的写进去了（避免静默失败导致产物名与标签不一致）
+          actual_name="$(grep -E '^versionName=' app/version.properties | cut -d= -f2- | tr -d '\r')"
+          actual_code="$(grep -E '^versionCode=' app/version.properties | cut -d= -f2- | tr -d '\r')"
+          if [ "$actual_name" != "$version_name" ] || [ "$actual_code" != "$version_code" ]; then
+            echo "::error::version.properties 回读不一致：期望 $version_name ($version_code)，实际 $actual_name ($actual_code)"
+            exit 1
+          fi
+
           echo "name=$version_name" >> "$GITHUB_OUTPUT"
           echo "code=$version_code" >> "$GITHUB_OUTPUT"
           echo "版本：$version_name ($version_code)"
@@ -198,14 +251,38 @@ jobs:
 
       # 说明文本用 shell 拼装后走 body_path，避免 inputs 直接拼进 YAML 时被特殊字符破坏。
       - name: 生成 Release 说明
+        id: notes
         env:
           USER_NOTES: ${{ inputs.release_notes }}
           VER_NAME: ${{ steps.version.outputs.name }}
           VER_CODE: ${{ steps.version.outputs.code }}
           APK_SIZE: ${{ steps.apk.outputs.size }}
           APK_SHA: ${{ steps.apk.outputs.sha256 }}
+          IN_TAG: ${{ inputs.tag_name }}
+          IN_TITLE: ${{ inputs.release_title }}
         run: |
           set -euo pipefail
+          # 标签与标题：留空则用版本名兜底；标签额外做 Git 合法性校验
+          # 全部用 ${VAR:-} 兜底，即使 inputs 未定义（如从别的触发器进来）也不会被 set -u 打断
+          tag="$(printf '%s' "${IN_TAG:-}" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          title="$(printf '%s' "${IN_TITLE:-}" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          tag="${tag:-FKColorOS_v${VER_NAME}}"
+          title="${title:-FKColorOS v${VER_NAME}}"
+
+          # git check-ref-format：挡掉空格、..、~ ^ : ? * [ \ 等非法字符与首尾斜杠
+          if ! git check-ref-format "refs/tags/${tag}"; then
+            echo "::error::标签名非法：'${tag}'（不能含空格 ~ ^ : ? * [ \\ 或 .. ，不能以 / 开头结尾）"
+            exit 1
+          fi
+          case "$tag" in
+            v[0-9]*) echo "::warning::标签 '$tag' 是裸 v 前缀；本项目约定 FKColorOS_v<版本>，请确认是否有意为之" ;;
+          esac
+
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "title=${title}" >> "$GITHUB_OUTPUT"
+          echo "标签：${tag}"
+          echo "标题：${title}"
+
           if [ -n "${USER_NOTES}" ]; then
             printf '%s\n' "${USER_NOTES}" > "$RUNNER_TEMP/notes.md"
             printf '\n' >> "$RUNNER_TEMP/notes.md"
@@ -223,8 +300,8 @@ jobs:
         if: inputs.publish_release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: FKColorOS_v${{ steps.version.outputs.name }}
-          name: FKColorOS v${{ steps.version.outputs.name }}
+          tag_name: ${{ steps.notes.outputs.tag }}
+          name: ${{ steps.notes.outputs.title }}
           prerelease: false
           draft: ${{ inputs.draft }}
           fail_on_unmatched_files: true
