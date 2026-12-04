@@ -108,13 +108,42 @@ cd FKColorOS
 构建前需要自备两样东西（都不在仓库里）：
 
 - **`local.properties`** — 指向本机 SDK：`sdk.dir=/path/to/android-sdk`
-- **`keystore/keystore.properties`** — 签名信息，四个键：`storeFile` / `storePassword` / `keyAlias` / `keyPassword`；对应的 `.jks` 放同目录
+- **`keystore/keystore.properties`** — 签名信息，四个键：`storeFile` / `storePassword` / `keyAlias` / `keyPassword`；对应的 `.jks` 放同目录（本机把这套放好即可，CI 走 Secrets 还原，见下节）
 
 版本号只从 `app/version.properties` 读取（`versionCode` / `versionName`），构建脚本不再自增；发版时手工改这两项即可。这样产物名与版本稳定，UP-TO-DATE 判定才有效。
 
 签名方案为 **V2 + V3 双方案**（V1 / V4 关闭）。AGP 9 下签名开关必须走 variant API——DSL `signingConfigs { }` 里的 `enableV2Signing` / `enableV3Signing` 不再作用于实际签名（实测只出了 V3）；V1 依赖 SHA-1，本机 JDK 安全策略已禁。minSdk 30 已覆盖全部目标设备。
 
 正式版启用 R8 + 字符串混淆 + 资源压缩，产物为单个 `classes.dex`；必须保留 `MainHook` 类名，因为 libxposed 按 `java_init.list` 里的硬编码名称反射加载入口。debug 包的 dex 走 DEFLATE 压缩（68.33 MB → 17.37 MB，详见 `docs/构建体积分析与优化.md`）。
+
+---
+
+## 持续集成（手动工作流）
+
+`.github/workflows/` 下有三个**只支持手动触发**的工作流，入口都是「Actions → 左侧选工作流 → Run workflow」：
+
+| 工作流 | 用途 | 构建链路 | 产物 |
+|---|---|---|---|
+| `debug` | 调试：验证代码能编译、能在真机跑起来 | `assembleDebug`（不混淆、不缩资源） | Actions 产物 `FKColorOS-debug-<ver>` |
+| `beta` | 测试版：给测试者真机验证 | `assembleRelease`（与正式版同链路），版本名强制加 `-beta<n>` | Actions 产物，可选 GitHub Pre-release |
+| `release` | 正式发布 | `assembleRelease` | Actions 产物，可选 GitHub 正式 Release（默认存 draft） |
+
+三个工作流都只做 CI 构建，**不自动提交、不改仓库里的版本号**：beta 的 `-beta<n>` 后缀只改 runner 上的工作副本；正式版发布前仍需手工改 `app/version.properties` 的 `versionCode` / `versionName`（`release` 会拒绝带 `-beta` 的版本名）。
+
+### 签名密钥配置
+
+仓库里**没有**签名密钥（`keystore/` 整个目录被 `.gitignore` 忽略，`.jks` 与 `keystore.properties` 都不入库）。CI 用的密钥放在仓库 Secrets，共四项：
+
+| Secret | 内容 |
+|---|---|
+| `SIGNING_KEYSTORE_BASE64` | `base64 -w0 guanhaoyun.jks` 的单行结果 |
+| `SIGNING_STORE_PASSWORD` | keystore 口令 |
+| `SIGNING_KEY_ALIAS` | key 别名 |
+| `SIGNING_KEY_PASSWORD` | key 口令 |
+
+工作流在构建前才把这四项还原成 `keystore/guanhaoyun.jks` + `keystore/keystore.properties`（`umask 077`，只存在于 runner 工作区），构建结束后随 runner 销毁；凭证不会出现在日志里。任一 Secret 缺失则第一步直接失败并给出缺项名称，不会拿假签名硬编。
+
+签名与本地完全一致（V2 + V3，同一密钥），CI 产物可直接覆盖安装本地构建的正式版。
 
 ---
 

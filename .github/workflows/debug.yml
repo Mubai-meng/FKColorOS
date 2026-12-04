@@ -1,0 +1,148 @@
+name: debug
+
+# 手动触发入口：仓库页面 → Actions → 左侧选 "debug" → Run workflow
+# 调试场景：不混淆、不压缩资源，只验证代码能编译并在真机上跑起来。
+on:
+  workflow_dispatch:
+    inputs:
+      upload_artifact:
+        description: "构建成功后上传 APK 产物（关闭则只验证能否编译）"
+        type: boolean
+        default: true
+      retention_days:
+        description: "产物保留天数（1-90）"
+        type: number
+        default: 14
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  assemble-debug:
+    name: assembleDebug
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 校验签名密钥已配置
+        env:
+          KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::缺少仓库 Secret：$name（需配置 SIGNING_KEYSTORE_BASE64 / SIGNING_STORE_PASSWORD / SIGNING_KEY_ALIAS / SIGNING_KEY_PASSWORD）"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ]
+
+      # 签名信息只在 runner 工作区落地，仓库里 keystore/ 始终是忽略状态。
+      - name: 还原签名文件
+        env:
+          KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p keystore
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > keystore/guanhaoyun.jks
+          test -s keystore/guanhaoyun.jks
+          {
+            printf 'storeFile=../keystore/guanhaoyun.jks\n'
+            printf 'storePassword=%s\n' "$STORE_PASSWORD"
+            printf 'keyAlias=%s\n' "$KEY_ALIAS"
+            printf 'keyPassword=%s\n' "$KEY_PASSWORD"
+          } > keystore/keystore.properties
+          echo "签名文件已就位（$(stat -c %s keystore/guanhaoyun.jks) 字节）"
+
+      - name: 确认 Android SDK 平台
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "$SDK" ]; then
+            echo "::error::环境里没有 ANDROID_SDK_ROOT / ANDROID_HOME"
+            exit 1
+          fi
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          if [ ! -d "$SDK/platforms/android-37.0" ]; then
+            echo "::warning::镜像缺少 platforms;android-37.0，尝试在线安装"
+            SM="$(command -v sdkmanager || true)"
+            if [ -z "$SM" ]; then
+              SM="$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1 || true)"
+            fi
+            if [ -z "$SM" ]; then
+              echo "::error::找不到 sdkmanager，无法补齐 compileSdk=37 所需平台"
+              exit 1
+            fi
+            yes | "$SM" --licenses >/dev/null 2>&1 || true
+            "$SM" "platforms;android-37.0" || "$SM" "platforms;android-37"
+          fi
+          ls -d "$SDK"/platforms/* | tail -5
+
+      - name: 配置 JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: 配置 Gradle 缓存
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: 读取版本号
+        id: version
+        run: |
+          set -euo pipefail
+          version_name="$(grep -E '^versionName=' app/version.properties | cut -d= -f2- | tr -d '\r')"
+          version_code="$(grep -E '^versionCode=' app/version.properties | cut -d= -f2- | tr -d '\r')"
+          echo "name=$version_name" >> "$GITHUB_OUTPUT"
+          echo "code=$version_code" >> "$GITHUB_OUTPUT"
+          echo "版本：$version_name ($version_code)"
+
+      - name: 构建 debug APK
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-debug.log"
+
+      - name: 校验签名（V2 + V3）
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT}"
+          BUILD_TOOLS="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
+          APK="$(ls app/build/outputs/apk/debug/*.apk | head -1)"
+          echo "APK: $APK"
+          "$BUILD_TOOLS/apksigner" verify --print-certs "$APK"
+          echo "--- 低 SDK 区间（可同时看到 v2=true / v3=true）---"
+          "$BUILD_TOOLS/apksigner" verify --min-sdk-version 24 --max-sdk-version 29 "$APK"
+
+      - name: 上传 APK 产物
+        if: inputs.upload_artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FKColorOS-debug-${{ steps.version.outputs.name }}
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/mapping/debug/mapping.txt
+          retention-days: ${{ inputs.retention_days }}
+          if-no-files-found: error
+
+      - name: 构建日志（失败时保留）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-debug-log-${{ github.run_number }}
+          path: ${{ runner.temp }}/gradle-debug.log
+          retention-days: 3
+          if-no-files-found: ignore
