@@ -140,6 +140,19 @@ object HookEnv {
     const val PKG_THEME_BASE = "com.oplus.themestore"
 
     /**
+     * 软件商店（`com.heytap.market`）：「下载并发解耦」宿主。
+     *
+     * 逆向实证（软件商店 26.8.60_CN / versionCode 260860）：
+     * - Thor 下载框架的 worker 贯穿「下载 → 补丁 → 压缩 → 安装」，安装结束才释放，
+     *   而云端把队列 `maxDownloadNumber` 设为 2 ⇒ 两个安装阶段任务就占满全部 worker；
+     * - 混淆类名为 `a.a.a.pt4`（客户端）/ `a.a.a.i25`（队列实现）/ `a.a.a.az8`（安装数实验），
+     *   但 `com.nearme.thor.install.*`（安装配置 / 记录 / 管理器）**未混淆**；
+     * - 混淆成员名与 26.10.2_CN 一致，换版本只需重定位类名。
+     * 详见 `hook/hookers/MarketDownloadDecoupleHook.kt` 类文档。
+     */
+    const val PKG_MARKET = "com.heytap.market"
+
+    /**
      * 快应用服务 / 快应用平台（`com.nearme.instant.platform`）：「快递不跳小程序」主宿主。
      *
      * 快递卡片的核心逻辑（`hap://app/com.nearme.quickapp.express/...` 改写、hapjs 包探测屏蔽、

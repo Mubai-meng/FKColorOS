@@ -29,6 +29,7 @@ import com.fr.colorostools.ui.compose.scopes.apps.LauncherHiddenAppsSpec
 import com.fr.colorostools.ui.compose.scopes.apps.LauncherMenuDetailSpec
 import com.fr.colorostools.ui.compose.scopes.apps.LauncherMenuSpec
 import com.fr.colorostools.ui.compose.scopes.apps.LockScreenSpec
+import com.fr.colorostools.ui.compose.scopes.apps.MarketSpec
 import com.fr.colorostools.ui.compose.scopes.apps.OplusKeyboardQwertySpec
 import com.fr.colorostools.ui.compose.scopes.apps.OplusKeyboardSpec
 import com.fr.colorostools.ui.compose.scopes.apps.OplusKeyboardT9Spec
@@ -510,6 +511,8 @@ object ScopePageRegistry {
         "oplusHealth" to "oplus_health",
         "oplusLinker" to "oplus_linker",
         "oplusMarket" to "oplus_market",
+        // 软件商店下载并发解耦（宿主 com.heytap.market）：自映射让搜索索引与 page(target=软件商店) 能按 pageKey 解析
+        "oplus_market" to "oplus_market",
         "oplusMMS" to "oplus_mms",
         "oplusMcs" to "oplus_mcs",
         "oplusMyDevices" to "oplus_my_devices",
@@ -637,6 +640,9 @@ object ScopePageRegistry {
         // 主题商店（宿主 com.heytap.themestore）：解锁会员 / 去广告 / 试用资源不过期
         // ⚠️ treeOrder 里早就有 theme_store 节点（旧功能树遗留），直接复用，不新增顶层节点
         register(ThemeStoreSpec)
+        // 软件商店（宿主 com.heytap.market）：下载并发解耦 + 并行安装
+        // ⚠️ treeOrder 里早就有 oplus_market 节点（旧功能树遗留），直接复用，不新增顶层节点
+        register(MarketSpec)
         // 后续按用户逐个指定的 hook 功能在此 register(...)
     }
 }

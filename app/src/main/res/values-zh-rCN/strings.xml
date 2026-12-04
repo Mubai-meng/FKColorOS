@@ -1639,4 +1639,16 @@
     <string name="theme_store_remove_ads_summary">屏蔽启动开屏广告、首页横幅与信息流广告卡片</string>
     <string name="theme_store_keep_trial">试用资源不过期</string>
     <string name="theme_store_keep_trial_summary">试用主题、字体到期后不自动还原（仅客户端生效）</string>
+    <string name="market_category_download">下载</string>
+    <string name="market_unlink_downloads">解除下载并发占用</string>
+    <string name="market_unlink_downloads_summary">抬高下载队列的并发上限，为安装阶段预留额外槽位；并拦截云配置把上限降回 2</string>
+    <string name="market_dynamic_mode">动态补偿模式</string>
+    <string name="market_dynamic_mode_summary">上限 = 原始并发 + 安装中/待安装任务数；无安装任务时严格保持原版 2 个并发</string>
+    <string name="market_cap">下载队列并发上限</string>
+    <string name="market_cap_summary">范围 2-10。安装阶段任务会占用并发槽位，留出余量才能在安装时继续下载</string>
+    <string name="market_category_install">安装</string>
+    <string name="market_parallel_install">允许并行安装</string>
+    <string name="market_parallel_install_summary">抬高应用的最大并行安装数（默认 1），加快安装队列排空；下载解耦不依赖此项</string>
+    <string name="market_max_install">最大并行安装数</string>
+    <string name="market_max_install_summary">范围 1-8。数值越大安装队列排空越快，但存储与发热压力也越大；出现安装失败时调回 1</string>
 </resources>

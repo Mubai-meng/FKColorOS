@@ -122,3 +122,17 @@ com.heytap.themestore
 # 该包无广告/弹窗/JS 接口类（无 com.nearme.themespace.ad.*），去广告不在此进程；
 # 「试用不过期」在此拦 nd.s（AtomTrialRecoverApplyManager）#e0()V，避免到期还原成默认主题。
 com.oplus.themestore
+
+# 软件商店（com.heytap.market）：下载并发解耦（解除「安装中任务占满下载并发槽」）+ 并行安装。
+# 2026-12-04 逆向验证（软件商店 26.8.60_CN / versionCode 260860，9 dex / 62708 类）：
+#   - Thor 框架的 worker 贯穿「下载 → 补丁 → 压缩 → 安装」，安装结束才释放，
+#     云端把队列 maxDownloadNumber 设为 2 ⇒ 两个安装阶段任务即占满全部 worker；
+#   - 客户端 a.a.a.pt4（implements com.nearme.thor.app.IDownloadClient）的 setMaxDownloadCount(I)
+#     与合成方法 (pt4,I)（U+0528）是并发数落点；队列接口 a.a.a.gv4 / 实现 a.a.a.i25，
+#     真 cap 是实现类的私有 int 字段 U+052B，而 setter U+0620 是异步写的 ⇒ 必须“改参数 + 字段直写”；
+#   - 安装数实验 a.a.a.az8（getConfiguredMaxInstallCount / getMaxInstallCount(J)）；
+#   - com.nearme.thor.install.*（InstallConfig / InstallRecord / 安装管理器 a）**未被混淆**，
+#     装有计数与并行安装两端都挂在这里。
+# 只铪本包：上游模块兼容的 com.oppo.market（旧包名）本机未安装，不入作用域。
+# 详见 hook/hookers/MarketDownloadDecoupleHook.kt 类文档。
+com.heytap.market

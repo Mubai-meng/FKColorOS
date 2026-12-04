@@ -1830,4 +1830,16 @@
     <string name="theme_store_remove_ads_summary">Block splash ads, the home banner and in-feed ad cards</string>
     <string name="theme_store_keep_trial">Keep trial resources</string>
     <string name="theme_store_keep_trial_summary">Trial themes and fonts stay applied after they expire (client side only)</string>
+    <string name="market_category_download">Download</string>
+    <string name="market_unlink_downloads">Free the slot held by installing tasks</string>
+    <string name="market_unlink_downloads_summary">Raise the download queue concurrency cap to reserve slots for installing tasks, and block cloud config from lowering it back to 2</string>
+    <string name="market_dynamic_mode">Dynamic compensation</string>
+    <string name="market_dynamic_mode_summary">Cap = original concurrency + installing/pending tasks; stays at the original 2 when nothing is installing</string>
+    <string name="market_cap">Download queue concurrency cap</string>
+    <string name="market_cap_summary">Range 2-10. Installing tasks occupy worker slots; extra headroom keeps downloads running while an app installs</string>
+    <string name="market_category_install">Install</string>
+    <string name="market_parallel_install">Allow parallel installs</string>
+    <string name="market_parallel_install_summary">Raise the app's max parallel install count (default 1) so the install queue drains faster; download decoupling does not depend on it</string>
+    <string name="market_max_install">Max parallel installs</string>
+    <string name="market_max_install_summary">Range 1-8. Higher values drain the install queue faster at the cost of storage and heat; set back to 1 if installs fail</string>
 </resources>

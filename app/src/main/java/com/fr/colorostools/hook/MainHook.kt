@@ -20,6 +20,7 @@ import com.fr.colorostools.hook.hookers.FloatWindowSizeHook
 import com.fr.colorostools.hook.hookers.KeyguardNotificationOffsetHook
 import com.fr.colorostools.hook.hookers.LauncherHiddenAppsHook
 import com.fr.colorostools.hook.hookers.LauncherMenuHook
+import com.fr.colorostools.hook.hookers.MarketDownloadDecoupleHook
 import com.fr.colorostools.hook.hookers.OplusKeyboardHook
 import com.fr.colorostools.hook.hookers.ThemeStoreHook
 import com.fr.colorostools.hook.hookers.UsbDebugHook
@@ -201,6 +202,12 @@ class MainHook : XposedModule() {
         if (pkg == HookEnv.PKG_THEME_STORE || pkg == HookEnv.PKG_THEME_BASE) {
             LogUtils.anchor(TAG, via, "主题宿主命中（$pkg），安装主题商店 Hooker")
             ThemeStoreHook.install(pkg)
+        }
+        // 软件商店（com.heytap.market）：下载并发解耦（解除「安装中任务占满下载并发槽」）
+        // + 并行安装。无总开关，钩子装上就跟踪安装阶段计数；是否改并发数由功能页开关在拦截体内即时决定
+        if (pkg == HookEnv.PKG_MARKET) {
+            LogUtils.anchor(TAG, via, "软件商店宿主命中（$pkg），安装下载解耦 Hooker")
+            MarketDownloadDecoupleHook.install()
         }
         // 快递不跳小程序：三个入口宿主各管一段（平台进程是主战场，桌面与小布只改写目的地）
         if (pkg in ExpressCardHook.packages) {
