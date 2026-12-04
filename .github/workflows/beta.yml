@@ -146,6 +146,22 @@ jobs:
       - name: 配置 Gradle 缓存
         uses: gradle/actions/setup-gradle@v4
 
+      # 插件解析失败时只看 "not found" 无法区分"仓库里没有"和"runner 连不上"，
+      # 这里直接把各仓库的 HTTP 状态打出来，便于定位。
+      - name: 检查插件仓库连通性
+        run: |
+          set -uo pipefail
+          P="org/lsposed/lsparanoid/org.lsposed.lsparanoid.gradle.plugin/0.6.0/org.lsposed.lsparanoid.gradle.plugin-0.6.0.pom"
+          for base in \
+            "https://repo1.maven.org/maven2" \
+            "https://maven.aliyun.com/repository/public" \
+            "https://plugins.gradle.org/m2" \
+            "https://jitpack.io" ; do
+            code="$(curl -s -o /dev/null -m 25 -w '%{http_code}' "$base/$P" || echo "ERR")"
+            echo "  $code  $base"
+          done
+          echo "（200 = 可解析；404 = 该仓库确实没有；ERR = 网络不通）"
+
       # 只改 runner 里的工作副本，仓库 app/version.properties 不动。
       # 版本号脚本只读 version.properties，所以这里先改文件再构建。
       - name: 生成 beta 版本号
@@ -171,7 +187,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew :app:assembleRelease --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-beta.log"
+          ./gradlew :app:assembleRelease --stacktrace --info 2>&1 | tee "$RUNNER_TEMP/gradle-beta.log"
 
       - name: 校验签名（V2 + V3）
         run: |
