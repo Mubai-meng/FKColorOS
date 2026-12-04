@@ -130,22 +130,7 @@ cd FKColorOS
 
 三个工作流都只做 CI 构建，**不自动提交、不改仓库里的版本号**：beta 的 `-beta<n>` 后缀只改 runner 上的工作副本；正式版发布前仍需手工改 `app/version.properties` 的 `versionCode` / `versionName`（`release` 会拒绝带 `-beta` 的版本名）。
 
-### 签名密钥配置
 
-仓库里**没有**签名密钥（`keystore/` 整个目录被 `.gitignore` 忽略，`.jks` 与 `keystore.properties` 都不入库）。CI 用的密钥放在仓库 Secrets，共四项：
-
-| Secret | 内容 |
-|---|---|
-| `SIGNING_KEYSTORE_BASE64` | `base64 -w0 guanhaoyun.jks` 的单行结果 |
-| `SIGNING_STORE_PASSWORD` | keystore 口令 |
-| `SIGNING_KEY_ALIAS` | key 别名 |
-| `SIGNING_KEY_PASSWORD` | key 口令 |
-
-工作流在构建前才把这四项还原成 `keystore/guanhaoyun.jks` + `keystore/keystore.properties`（`umask 077`，只存在于 runner 工作区），构建结束后随 runner 销毁；凭证不会出现在日志里。任一 Secret 缺失则第一步直接失败并给出缺项名称，不会拿假签名硬编。
-
-签名与本地完全一致（V2 + V3，同一密钥），CI 产物可直接覆盖安装本地构建的正式版。
-
----
 
 ## 日志
 
