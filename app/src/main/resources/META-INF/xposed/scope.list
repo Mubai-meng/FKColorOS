@@ -123,6 +123,17 @@ com.heytap.themestore
 # 「试用不过期」在此拦 nd.s（AtomTrialRecoverApplyManager）#e0()V，避免到期还原成默认主题。
 com.oplus.themestore
 
+# 截屏（com.oplus.screenshot）：解除安全窗口限制的 App 侧兜底宿主。
+# 逆向实证（截屏 17.9.0 / ColorOS 17）：
+#   - 截屏结果丢弃点在 com.oplus.compat.api.impl.b.RegistryImpl$i 注册的 o2.b#a(...)：
+#     调用 OplusScreenCapture#captureDisplay 后判 ScreenshotHardwareBuffer#containsSecureLayers()，
+#     为 true 就把 buffer 置 null；回到 TaskCapture#e 命中 reject_on_secure_window_v3 提示；
+#   - 真正让像素变黑的是 SurfaceFlinger 的 secure layer，system 侧由
+#     WindowManagerService#mDisableSecureWindows 总闸控制（WindowState#isSecureLocked 第一行），
+#     所以 App 侧只做 containsSecureLayers 兜底；
+#   - 3×3 探测 TaskCapture#Q 在 API 37 + OPLUS_SCREEN_CAPTURE 可用时不执行，无需挂钩。
+com.oplus.screenshot
+
 # 软件商店（com.heytap.market）：下载并发解耦（解除「安装中任务占满下载并发槽」）+ 并行安装。
 # 2026-12-04 逆向验证（软件商店 26.8.60_CN / versionCode 260860，9 dex / 62708 类）：
 #   - Thor 框架的 worker 贯穿「下载 → 补丁 → 压缩 → 安装」，安装结束才释放，

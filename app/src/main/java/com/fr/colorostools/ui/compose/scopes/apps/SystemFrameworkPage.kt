@@ -4,6 +4,7 @@ import com.fr.colorostools.R
 import com.fr.colorostools.hook.HookEnv
 import com.fr.colorostools.hook.hookers.AppBrightnessLimitConfig
 import com.fr.colorostools.hook.hookers.AutoBrightnessConfig
+import com.fr.colorostools.hook.hookers.ScreenshotSecureConfig
 import com.fr.colorostools.ui.compose.scopes.ScopePageSpec
 import com.fr.colorostools.utils.SettingsPrefs
 
@@ -24,7 +25,9 @@ val SystemFrameworkSpec = ScopePageSpec(
     pageKey = "system_framework",
     prefsName = SettingsPrefs,
     packName = HookEnv.PKG_SYSTEM_SERVER,
-    scopes = arrayOf(HookEnv.PKG_SYSTEM_SERVER),
+    // 截屏限制解除需要两个宿主：system 侧写 WMS 的 secure 总闸，
+    // com.oplus.screenshot 侧兜底「含安全层就丢弃」的判定。
+    scopes = arrayOf(HookEnv.PKG_SYSTEM_SERVER, HookEnv.PKG_SCREENSHOT),
     restartEnabled = true,
 ) {
     val ctx = context ?: return@ScopePageSpec
@@ -117,5 +120,16 @@ val SystemFrameworkSpec = ScopePageSpec(
         summary = ctx.getString(R.string.sysfw_appbr_global_summary),
         default = true,
         enabled = appBr,
+    )
+
+    // ---------------------------------------------------------- 截屏安全窗口限制
+    // 只有一个总开关：system 侧写 WindowManagerService#mDisableSecureWindows，
+    // App 侧兜底 containsSecureLayers。两者同生同灭，拆子开关只会让状态更难解释。
+    category(ctx.getString(R.string.sysfw_section_screenshot))
+    switch(
+        key = ScreenshotSecureConfig.KEY_ENABLED,
+        title = ctx.getString(R.string.sysfw_screenshot_enable),
+        summary = ctx.getString(R.string.sysfw_screenshot_enable_summary),
+        requiredScopes = arrayOf(HookEnv.PKG_SYSTEM_SERVER, HookEnv.PKG_SCREENSHOT),
     )
 }

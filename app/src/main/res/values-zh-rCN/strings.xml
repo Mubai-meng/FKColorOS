@@ -1619,6 +1619,9 @@
 
     <!-- 系统框架：解锁 App 亮度限制 -->
     <string name="sysfw_section_appbr">解锁 App 亮度限制</string>
+    <string name="sysfw_section_screenshot">截屏安全窗口限制</string>
+    <string name="sysfw_screenshot_enable">允许截取安全窗口</string>
+    <string name="sysfw_screenshot_enable_summary">在内存中取消系统的 secure 窗口标记，并让截屏 App 不再丢弃含安全层的截图。银行 / 版权界面将截到真实内容。需要勾选「截屏」作用域，首次开启后重启一次作用域生效。</string>
     <string name="sysfw_appbr_enable">解除 App 单独降亮度</string>
     <string name="sysfw_appbr_enable_summary">不再对特定 App 进前台时整体压暗，改动 1 秒内生效、无需重启</string>
     <string name="sysfw_appbr_app_reduce">去除降亮度特调</string>

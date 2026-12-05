@@ -1810,6 +1810,9 @@
 
     <!-- System framework: unlock app brightness limits -->
     <string name="sysfw_section_appbr">Unlock app brightness limits</string>
+    <string name="sysfw_section_screenshot">Screenshot secure-window bypass</string>
+    <string name="sysfw_screenshot_enable">Allow screenshots of secure windows</string>
+    <string name="sysfw_screenshot_enable_summary">Clears the system secure-window flag in memory and stops the screenshot app from discarding buffers that contain secure layers. Banking / DRM pages will be captured with real content. Requires the Screenshot app scope; restart the scope once after the first enable.</string>
     <string name="sysfw_appbr_enable">Remove per-app brightness limits</string>
     <string name="sysfw_appbr_enable_summary">Stop the system from dimming specific apps when they come to the foreground; takes effect within a second, no restart needed</string>
     <string name="sysfw_appbr_app_reduce">Per-app dimming rules</string>

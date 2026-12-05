@@ -22,6 +22,7 @@ import com.fr.colorostools.hook.hookers.LauncherHiddenAppsHook
 import com.fr.colorostools.hook.hookers.LauncherMenuHook
 import com.fr.colorostools.hook.hookers.MarketDownloadDecoupleHook
 import com.fr.colorostools.hook.hookers.OplusKeyboardHook
+import com.fr.colorostools.hook.hookers.ScreenshotSecureHook
 import com.fr.colorostools.hook.hookers.ThemeStoreHook
 import com.fr.colorostools.hook.hookers.UsbDebugHook
 import com.fr.colorostools.hook.hookers.WeatherNoBrowserHook
@@ -106,6 +107,10 @@ class MainHook : XposedModule() {
         // 解锁 App 亮度限制（系统框架页）：改 display_brightness_app_list 派生的配置开关位
         // （App 降亮度 / FOSS / 窗口上限 / 全局上限），见 AppBrightnessLimitHook 类文档
         AppBrightnessLimitHook.install()
+        // 解除截屏的安全窗口限制（系统框架页）：写 WMS#mDisableSecureWindows 内存字段，
+        // 让 WindowState#isSecureLocked / SurfaceControl 的 secure 标记整体失效，
+        // App 侧只做 containsSecureLayers 兜底，见 ScreenshotSecureHook 类文档
+        ScreenshotSecureHook.installInSystemServer()
     }
 
     /**
@@ -196,6 +201,12 @@ class MainHook : XposedModule() {
         if (pkg == HookEnv.PKG_FILE_MANAGER) {
             LogUtils.anchor(TAG, via, "文件管理宿主命中（$pkg），安装隐藏安全访问提示 Hooker")
             FileManagerHook.install()
+        }
+        // 截屏 App：system 侧已让 secure layer 失效，这里只兜底「含安全层就丢弃」的判定。
+        // 开关不打开时钩子原样放行，不影响任何截屏行为。
+        if (pkg == HookEnv.PKG_SCREENSHOT) {
+            LogUtils.anchor(TAG, via, "截屏宿主命中（$pkg），安装安全窗口兜底 Hooker")
+            ScreenshotSecureHook.installInScreenshotApp()
         }
         // 主题商店 + 主题基础服务：解锁会员 / 去广告 / 试用资源不过期
         // （两个包同源代码，能挂什么由 ThemeStoreHook 按包名与类存在性分流，见其类文档）

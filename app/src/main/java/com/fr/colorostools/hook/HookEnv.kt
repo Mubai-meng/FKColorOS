@@ -29,6 +29,15 @@ object HookEnv {
      */
     const val PKG_SYSTEM_SERVER = "system"
 
+    /**
+     * 截屏 App（`com.oplus.screenshot`）：解除安全窗口限制的 App 侧兜底宿主。
+     *
+     * system 侧让 secure layer 不再是 secure 后，这个 App 的
+     * `OplusScreenCapture$ScreenshotHardwareBuffer#containsSecureLayers()`
+     * 仍可能因策略/时序返回 true 并把整张结果丢弃（见 [com.fr.colorostools.hook.hookers.ScreenshotSecureHook]）。
+     */
+    const val PKG_SCREENSHOT = "com.oplus.screenshot"
+
     /** 系统桌面（Launcher3 改造） */
     const val PKG_LAUNCHER = "com.android.launcher"
 

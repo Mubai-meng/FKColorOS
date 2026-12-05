@@ -25,6 +25,8 @@ val appVersion: AppVersionInfo = readVersion()
 android {
     namespace = gropify.project.groupName
     compileSdk = gropify.project.android.compileSdk
+    // build-tools 与 compileSdk 对齐到 37：AGP 默认挑 36.0.0，而 36 的 aidl 在纯 64 位环境不可执行
+    buildToolsVersion = "37.0.0"
 
     defaultConfig {
         applicationId = gropify.project.groupName
