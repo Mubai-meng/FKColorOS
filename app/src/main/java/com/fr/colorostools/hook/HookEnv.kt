@@ -60,9 +60,12 @@ object HookEnv {
     const val PKG_SCENE_SERVICE = "com.coloros.sceneservice"
 
     /**
-     * 智慧数据增强服务（com.coloros.colordirectservice）：新引擎
-     * `com.coloros.direct.command.*` 的潜在宿主。本机实测 0 次加载且 direct 引擎类
-     * 不存在（ColorOS 17 只用旧引擎 textintent）—— 同为兜底保留。
+     * 智慧数据增强服务（`com.coloros.colordirectservice`）：双身份宿主。
+     *
+     * - 流体云新引擎 `com.coloros.direct.command.*` 的潜在宿主：本机实测 direct 引擎类
+     *   不存在（ColorOS 17 只用旧引擎 textintent），流体云分发仅为兜底；
+     * - **小布识屏**主宿主（清单 `isCombineDirectUI=true`，识屏 UI 已并入本包）：
+     *   识屏限制解除见 [com.fr.colorostools.hook.hookers.DirectServiceUnlockHook]。
      */
     const val PKG_COLORDIRECT = "com.coloros.colordirectservice"
 

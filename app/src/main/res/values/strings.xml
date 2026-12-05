@@ -1845,4 +1845,35 @@
     <string name="market_parallel_install_summary">Raise the app\'s max parallel install count (default 1) so the install queue drains faster; download decoupling does not depend on it</string>
     <string name="market_max_install">Max parallel installs</string>
     <string name="market_max_install_summary">Range 1-8. Higher values drain the install queue faster at the cost of storage and heat; set back to 1 if installs fail</string>
+    <!-- XiaoBu Screen Recognition (host com.coloros.colordirectservice) -->
+    <string name="direct_service_category_core">Core unlock</string>
+    <string name="direct_service_category_core_summary">Enable the master switch, then restart XiaoBu Screen Recognition once from the top bar. After the hooks are installed, sub-switches take effect immediately.</string>
+    <string name="direct_service_enable">Enable Screen Recognition unlock</string>
+    <string name="direct_service_enable_summary">Master switch for this page. Installing the module alone changes nothing. The first enable needs a restart of the com.coloros.colordirectservice process so the hooks are installed; afterwards the switch is live and turning it off restores native behavior.</string>
+    <string name="direct_service_unlock_apps">Lift app and page whitelist</string>
+    <string name="direct_service_unlock_apps_summary">Allow apps outside the built-in whitelist and clear the app, Activity, widget and OCR blacklists. Side effect: banking, payment and other protected screens can now be read, so sensitive content may appear in recognition results. Cost: one cached boolean per foreground-app switch, no scan and no thread.</string>
+    <string name="direct_service_unlock_scene">Lift multi-window and input-method limits</string>
+    <string name="direct_service_unlock_scene_summary">Allow recognition in split screen, floating window, pocket studio, navigation bar and keyboard area. Side effect: a long press on the keyboard may trigger recognition, and cards may cover content in split or floating mode. Camera and floating-assistant windows keep the native refusal. Cost: one constant return per long press.</string>
+    <string name="direct_service_block_stop">Keep the service alive after a refusal</string>
+    <string name="direct_service_block_stop_summary">Do not stop the accessibility service when a restriction is hit, avoiding a kill-and-restart cycle on every refusal. Side effect: the service stays resident in abnormal scenes and standby power rises slightly; turning Screen Recognition off in system settings still stops it through the normal broadcast. Cost: one string prefix check on refusal paths only.</string>
+    <string name="direct_service_allow_system_ui">Allow on system UI and launcher</string>
+    <string name="direct_service_allow_system_ui_summary">Also allow long-press recognition on System UI, launcher, recents and screenshot screens. Side effect: long-pressing a launcher icon may be captured by recognition and the icon menu can be affected. Off by default. Cost: none.</string>
+    <string name="direct_service_respect_local_disable">Respect the app\'s own disabled list</string>
+    <string name="direct_service_respect_local_disable_summary">If an app was disabled inside XiaoBu Screen Recognition settings, keep it disabled. Side effect: those apps stay locked even with the whitelist lifted. Cost: one extra list lookup per app-switch event.</string>
+    <string name="direct_service_category_perf">Performance and power</string>
+    <string name="direct_service_category_perf_summary">The switches below affect long-press latency, main-thread stalls and system hot-path calls. Read the side effects before turning them on.</string>
+    <string name="direct_service_short_press">Shorten long-press trigger</string>
+    <string name="direct_service_short_press_summary">Trigger drops from 2000 ms to 400 ms, load wait from 1600 ms to 300 ms and animation to 150 ms. Benefit: about 1.6 s less screen-on wait per recognition, lower touch sampling and animation power. Side effect: easier to trigger by accident while scrolling or long-pressing icons.</string>
+    <string name="direct_service_disable_direct_skill">Disable direct-skill takeover</string>
+    <string name="direct_service_disable_direct_skill_summary">Stop direct-skill rules from replacing normal recognition and avoid up to 3x200 ms main-thread retries. Benefit: less jank and fewer wakeups. Side effect: direct-service cards no longer appear; only the normal recognition card remains.</string>
+    <string name="direct_service_unlock_focus_mode">Lift child, focus and power-save modes</string>
+    <string name="direct_service_unlock_focus_mode_summary">Allow recognition in child mode, focus mode, super power save and Zen mode. Side effect: these modes no longer block recognition, which can bypass parental or focus constraints. It hooks Settings.Global.getInt, a system-wide hot path, adding one string comparison to every setting read. Off by default for performance.</string>
+    <string name="direct_service_category_boundary">Boundary and privacy</string>
+    <string name="direct_service_category_boundary_summary">These switches skip system or app protection checks. They have larger side effects and are off by default.</string>
+    <string name="direct_service_bypass_switch">Ignore the Screen Recognition master switch</string>
+    <string name="direct_service_bypass_switch_summary">Keep recognition working even when it is turned off in system settings. Side effect: state diverges from the system switch, and prompts or guides that depend on it may behave incorrectly. Off by default.</string>
+    <string name="direct_service_bypass_privacy">Skip privacy consent and updates</string>
+    <string name="direct_service_bypass_privacy_summary">Skip the first-run privacy consent and privacy-version update dialogs. Side effect: user agreements and privacy notices are bypassed, which involves personal data handling. Off by default.</string>
+    <string name="direct_service_shop_all_apps">Price compare on all apps</string>
+    <string name="direct_service_shop_all_apps_summary">Remove the Taobao, Tmall and JD page whitelist for price comparison. Side effect: price cards may appear on non-shopping pages and results can be inaccurate. Off by default.</string>
 </resources>

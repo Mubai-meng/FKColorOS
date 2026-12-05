@@ -6,6 +6,7 @@ import com.fr.colorostools.hook.hookers.AccessibilityEnhanceHook
 import com.fr.colorostools.hook.hookers.AppBrightnessLimitHook
 import com.fr.colorostools.hook.hookers.AutoBrightnessHook
 import com.fr.colorostools.hook.hookers.DesktopThemeIconHook
+import com.fr.colorostools.hook.hookers.DirectServiceUnlockHook
 import com.fr.colorostools.hook.hookers.ExpressCardHook
 import com.fr.colorostools.hook.hookers.FakeScreenHook
 import com.fr.colorostools.hook.hookers.FileManagerHook
@@ -207,6 +208,12 @@ class MainHook : XposedModule() {
         if (pkg == HookEnv.PKG_SCREENSHOT) {
             LogUtils.anchor(TAG, via, "截屏宿主命中（$pkg），安装安全窗口兜底 Hooker")
             ScreenshotSecureHook.installInScreenshotApp()
+        }
+        // 小布识屏（com.coloros.colordirectservice）：识屏限制解除。
+        // 宿主清单 isCombineDirectUI=true，识屏 UI 已并入本包；钩子只改判定返回值，见 DirectServiceUnlockHook 类文档。
+        if (pkg == HookEnv.PKG_COLORDIRECT) {
+            LogUtils.anchor(TAG, via, "小布识屏宿主命中（$pkg），安装识屏解锁 Hooker")
+            DirectServiceUnlockHook.install()
         }
         // 主题商店 + 主题基础服务：解锁会员 / 去广告 / 试用资源不过期
         // （两个包同源代码，能挂什么由 ThemeStoreHook 按包名与类存在性分流，见其类文档）

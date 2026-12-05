@@ -23,6 +23,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fr.colorostools.R
 import com.fr.colorostools.ui.compose.scopes.apps.AndroidSettingsSpec
 import com.fr.colorostools.ui.compose.scopes.apps.SystemFrameworkSpec
+import com.fr.colorostools.ui.compose.scopes.apps.DirectServiceSpec
 import com.fr.colorostools.ui.compose.scopes.apps.FileManagerSpec
 import com.fr.colorostools.ui.compose.scopes.apps.FloatWindowSpec
 import com.fr.colorostools.ui.compose.scopes.apps.LauncherHiddenAppsSpec
@@ -643,6 +644,9 @@ object ScopePageRegistry {
         // 软件商店（宿主 com.heytap.market）：下载并发解耦 + 并行安装
         // ⚠️ treeOrder 里早就有 oplus_market 节点（旧功能树遗留），直接复用，不新增顶层节点
         register(MarketSpec)
+        // 小布识屏（宿主 com.coloros.colordirectservice）：识屏限制解除
+        // ⚠️ treeOrder 里早就有 oplus_direct_ui 节点（旧功能树遗留），直接复用，不新增顶层节点
+        register(DirectServiceSpec)
         // 后续按用户逐个指定的 hook 功能在此 register(...)
     }
 }

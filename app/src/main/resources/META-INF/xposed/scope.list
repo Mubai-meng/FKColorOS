@@ -14,6 +14,8 @@
 #     故收敛为单宿主（更小的作用域 = 更小的注入面与性能影响）。
 #   - 兜底：MainHook 的分发条件仍识别这三个宿主，若日后手动把另两个加回作用域，
 #     Hooker 内部按「类是否存在」自适应安装，无需改代码。
+#   - 2026-12-05 起 colordirectservice 作为小布识屏宿主正式加入作用域（见文件末尾）；
+#     流体云 Hooker 仍按类存在性自适应，不会在该包安装卡片钩子。
 com.oplus.metis
 #
 # 无障碍增强（设置 App）：单宿主 com.android.settings。
@@ -147,3 +149,11 @@ com.oplus.screenshot
 # 只铪本包：上游模块兼容的 com.oppo.market（旧包名）本机未安装，不入作用域。
 # 详见 hook/hookers/MarketDownloadDecoupleHook.kt 类文档。
 com.heytap.market
+
+# 小布识屏（com.coloros.colordirectservice）：识屏限制解除（应用/页面白名单、场景、长按参数）。
+# 2026-12-05 逆向实证（小布识屏 17.7.14 / ColorOS 17 / API 37）：
+#   - 规则总库 ConfigTextASFileReader（应用/Activity/控件/OCR 黑名单与白名单）；
+#   - 统一停止闸 ColorTextAccessibilityService#h(String)，任何拒绝都走 stopSelf + STOP_CLIENT；
+#   - com.coloros.directui 未安装（清单 isCombineDirectUI=true，识屏 UI 已并入本包）；
+#   - 相机页/悬浮助手窗口（混淆类 bb4）不挂钩，保留原生防误触。
+com.coloros.colordirectservice
