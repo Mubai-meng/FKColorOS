@@ -1,19 +1,19 @@
 [versions]
-agp = "9.4.1"
-kotlin = "2.4.21"
-ksp = "2.3.12"
+agp = "9.5.3"
+kotlin = "2.5.0"
+ksp = "2.3.15"
 
 kavaref = "1.1.1"
 betterandroid = "1.1.6"
 
-compose-bom = "2026.09.00"
-material3 = "1.5.0-beta01"
+compose-bom = "2026.12.00"
+material3 = "1.5.0"
 materialKolor = "5.0.1"
 activity-compose = "1.13.0"
 navigation = "2.10.2"
 kotlinx-coroutines = "1.11.0"
-kotlinx-serialization = "1.11.0"
-lifecycle = "2.11.0"
+kotlinx-serialization = "1.13.0"
+lifecycle = "2.11.1"
 
 miuix = "0.9.4"
 libsu = "6.0.0"
@@ -21,7 +21,7 @@ markwon = "4.6.2"
 lsparanoid = "0.6.0"
 
 junit = "4.13.2"
-robolectric = "4.17"
+robolectric = "4.18.1"
 androidx-test-core = "1.7.0"
 
 [plugins]
@@ -44,7 +44,7 @@ kavaref-core = { group = "com.highcapable.kavaref", name = "kavaref-core", versi
 kavaref-android = { group = "com.highcapable.kavaref", name = "kavaref-android", version.ref = "kavaref" }
 kavaref-extension = { group = "com.highcapable.kavaref", name = "kavaref-extension", version.ref = "kavaref" }
 
-dexkit = { group = "org.luckypray", name = "dexkit", version = "2.3.0" }
+dexkit = { group = "org.luckypray", name = "dexkit", version = "2.3.1" }
 hiddenapibypass = { group = "org.lsposed.hiddenapibypass", name = "hiddenapibypass", version = "6.2" }
 
 betterandroid-ui-component = { group = "com.highcapable.betterandroid", name = "ui-component", version.ref = "betterandroid" }
@@ -53,7 +53,7 @@ betterandroid-ui-extension = { group = "com.highcapable.betterandroid", name = "
 betterandroid-system-extension = { group = "com.highcapable.betterandroid", name = "system-extension", version.ref = "betterandroid" }
 
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version = "1.8.0" }
-androidx-biometric = { group = "androidx.biometric", name = "biometric", version = "1.1.0" }
+androidx-biometric = { group = "androidx.biometric", name = "biometric", version = "1.4.0" }
 androidx-annotation = { group = "androidx.annotation", name = "annotation", version = "1.11.0" }
 androidx-lifecycle-viewmodel-ktx = { group = "androidx.lifecycle", name = "lifecycle-viewmodel-ktx", version.ref = "lifecycle" }
 androidx-lifecycle-runtime-compose = { group = "androidx.lifecycle", name = "lifecycle-runtime-compose", version.ref = "lifecycle" }
@@ -85,7 +85,7 @@ kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-cor
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "kotlinx-coroutines" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinx-serialization" }
 
-okhttp3 = { group = "com.squareup.okhttp3", name = "okhttp", version = "4.12.0" }
+okhttp3 = { group = "com.squareup.okhttp3", name = "okhttp", version = "4.12.1" }
 net = { group = "com.github.liangjingkanji", name = "Net", version = "3.7.0" }
 
 libsu-core = { group = "com.github.topjohnwu.libsu", name = "core", version.ref = "libsu" }

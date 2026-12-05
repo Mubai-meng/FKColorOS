@@ -254,10 +254,14 @@ fun readVersion(): AppVersionInfo {
 // 也不能当正式版分发。这里在打包前直接失败，避免产出"假正式包"。
 // debug 构建不受影响，仍可退回默认签名出包。
 // ---------------------------------------------------------------------------
+// doFirst 闭包里碰不得 rootProject、脚本里的 top-level 值和 task.extensions：AGP 9.5
+// 起 assembleRelease 是 DefaultTask，configuration cache 拒绕序列化它们。
+// 判定值走 inputs.property，闭包只读 task 自身的 inputs。
 tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }.configureEach {
+    val signingMissing = (rootProject.extra.get("storeFile") as String?).isNullOrBlank()
+    inputs.property("fkReleaseSigningMissing", signingMissing)
     doFirst {
-        val storeFile = rootProject.extra.get("storeFile") as String?
-        if (storeFile.isNullOrBlank()) {
+        if (inputs.properties["fkReleaseSigningMissing"] as Boolean) {
             throw GradleException(
                 "release 缺少签名配置：未找到 keystore/keystore.properties。" +
                     "本地请自备该文件，CI 请配置 SIGNING_KEYSTORE_BASE64 / " +
