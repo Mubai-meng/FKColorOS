@@ -16,7 +16,10 @@ pluginManagement {
             maven("https://maven.aliyun.com/repository/public")
             mavenCentral()
         } else {
+            // runner 在 Azure 海外区，访问 aliyun 间歇 502；表现为插件"明明存在却 was not found"。
+            // 官方源在前，再补一个 Google 托管的 Central 镜像兜底，最后才是 aliyun。
             mavenCentral()
+            maven("https://maven-central.storage-download.googleapis.com/maven2")
             maven("https://maven.aliyun.com/repository/public")
         }
         gradlePluginPortal()
@@ -67,7 +70,10 @@ dependencyResolutionManagement {
             maven("https://maven.aliyun.com/repository/public")
             mavenCentral()
         } else {
+            // runner 在 Azure 海外区，访问 aliyun 间歇 502；表现为插件"明明存在却 was not found"。
+            // 官方源在前，再补一个 Google 托管的 Central 镜像兜底，最后才是 aliyun。
             mavenCentral()
+            maven("https://maven-central.storage-download.googleapis.com/maven2")
             maven("https://maven.aliyun.com/repository/public")
         }
         maven("https://jitpack.io")

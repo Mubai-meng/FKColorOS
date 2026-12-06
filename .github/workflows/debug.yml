@@ -1,6 +1,6 @@
 name: debug
 
-# 手动触发入口：仓库页面 → Actions → 左侧选 "debug" → Run workflow
+# 手动触发入口：仓库页面 -> Actions -> 左侧选 "debug" -> Run workflow
 # 调试场景：不混淆、不压缩资源，只验证代码能编译并在真机上跑起来。
 on:
   workflow_dispatch:
@@ -27,9 +27,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: 检出源码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      # debug 包只需能装能跑，不必和正式版同签名 ⇒ 签名 Secret 是可选的。
+      # debug 包只需能装能跑，不必和正式版同签名 => 签名 Secret 是可选的。
       # 配了就还原成正式签名（便于覆盖安装验证），没配就退回 AGP 默认 debug 签名。
       - name: 检查签名密钥（可选）
         id: sign
@@ -55,6 +55,7 @@ jobs:
           if [ -z "$mode" ]; then
             echo "::notice::未配置签名 Secret，本次用 Gradle 默认 debug 签名（装不上正式版，属预期）"
             echo "mode=none" >> "$GITHUB_OUTPUT"
+            echo "have=no" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           src="$KEYSTORE_BASE64"
@@ -68,6 +69,10 @@ jobs:
           [ "$probe_size" -ge 100 ] || { echo "::error::解码后只有 ${probe_size} 字节，内容不完整"; exit 1; }
           echo "mode=${mode} 解码后 ${probe_size} 字节"
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          # 这里必须显式输出 have=yes：后面"校验签名"步骤按它决定是否断言 V2+V3 双方案。
+          # 旧写法只输出了 mode，却在校验步骤里读 steps.sign.outputs.have，
+          # 该 output 永远为空 => 断言永远走 else 分支，等于没校验。
+          echo "have=yes" >> "$GITHUB_OUTPUT"
 
       - name: 还原签名文件
         if: steps.sign.outputs.mode != 'none'
@@ -97,6 +102,7 @@ jobs:
           test -s keystore/guanhaoyun.jks
           grep -q '^storePassword=..*' keystore/keystore.properties
           echo "keystore=$(stat -c %s keystore/guanhaoyun.jks) 字节，properties 已生成（内容不回显）"
+
       - name: 确认 Android SDK 平台
         run: |
           set -euo pipefail
@@ -106,29 +112,64 @@ jobs:
             exit 1
           fi
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-          if [ ! -d "$SDK/platforms/android-37.0" ]; then
-            echo "::warning::镜像缺少 platforms;android-37.0，尝试在线安装"
-            SM="$(command -v sdkmanager || true)"
-            if [ -z "$SM" ]; then
-              SM="$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1 || true)"
+          echo "已安装 platforms："
+          ls -1 "$SDK"/platforms 2>/dev/null | sed 's/^/  /' || true
+          echo "已安装 build-tools："
+          ls -1 "$SDK"/build-tools 2>/dev/null | sed 's/^/  /' || true
+          # 不要写死 android-37.0：镜像里可能是 37.0 / 37.1 / 37.2，compileSdk=37 只要能匹配
+          # 任意 37.x 即可。旧逻辑既写死目录名、又用 `tail -5` 打印，缺了也看不出真实情况。
+          if [ -z "$(ls -d "$SDK"/platforms/android-37* 2>/dev/null | head -1 || true)" ]; then
+            echo "::warning::镜像缺少 platforms;android-37.x（compileSdk=37 需要），尝试在线安装"
+            SDKMANAGER="$(command -v sdkmanager || true)"
+            if [ -z "$SDKMANAGER" ]; then
+              SDKMANAGER="$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1 || true)"
             fi
-            if [ -z "$SM" ]; then
+            if [ -z "$SDKMANAGER" ]; then
               echo "::error::找不到 sdkmanager，无法补齐 compileSdk=37 所需平台"
               exit 1
             fi
-            yes | "$SM" --licenses >/dev/null 2>&1 || true
-            "$SM" "platforms;android-37.0" || "$SM" "platforms;android-37"
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" "platforms;android-37.0" || "$SDKMANAGER" "platforms;android-37" || true
+            ls -1 "$SDK"/platforms 2>/dev/null | sed 's/^/  /' || true
+            if [ -z "$(ls -d "$SDK"/platforms/android-37* 2>/dev/null | head -1 || true)" ]; then
+              echo "::error::补齐 platforms;android-37.x 失败"
+              exit 1
+            fi
           fi
-          ls -d "$SDK"/platforms/* | tail -5
 
       - name: 配置 JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
 
       - name: 配置 Gradle 缓存
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
+
+      # 插件解析失败只看 "was not found" 无法区分"仓库里真的没有"和"runner 连不上"，
+      # 这里把关键坐标在各仓库的真实 HTTP 状态打出来（Gradle 会把 5xx/超时吞成 not found）。
+      - name: 依赖仓库连通性预检
+        run: |
+          set -uo pipefail
+          probe() {
+            local path="$1"; shift
+            echo "  坐标 $path"
+            for base in "$@"; do
+              code="$(curl -s -o /dev/null -m 25 -w '%{http_code}' "$base/$path" 2>/dev/null || echo ERR)"
+              echo "    $code  $base"
+            done
+          }
+          probe "org/jetbrains/kotlin/android/org.jetbrains.kotlin.android.gradle.plugin/2.5.0/org.jetbrains.kotlin.android.gradle.plugin-2.5.0.pom" \
+            "https://repo.maven.apache.org/maven2" \
+            "https://plugins.gradle.org/m2" \
+            "https://maven-central.storage-download.googleapis.com/maven2" \
+            "https://maven.aliyun.com/repository/public"
+          probe "org/lsposed/lsparanoid/org.lsposed.lsparanoid.gradle.plugin/0.6.0/org.lsposed.lsparanoid.gradle.plugin-0.6.0.pom" \
+            "https://repo.maven.apache.org/maven2" \
+            "https://maven.aliyun.com/repository/public"
+          probe "com/android/application/com.android.application.gradle.plugin/9.5.3/com.android.application.gradle.plugin-9.5.3.pom" \
+            "https://dl.google.com/dl/android/maven2"
+          echo "（200=可解析；404=该仓库确实没有；ERR=连不上；5xx=镜像侧故障，重试可恢复）"
 
       - name: 读取版本号
         id: version
@@ -140,11 +181,41 @@ jobs:
           echo "code=$version_code" >> "$GITHUB_OUTPUT"
           echo "版本：$version_name ($version_code)"
 
+      # 同 release：插件/依赖解析失败多是一次性网络抖动，显式重试 3 次并放宽超时与退避。
       - name: 构建 debug APK
         run: |
-          set -o pipefail
+          set -uo pipefail
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-debug.log"
+          # Gradle 的 -D 只作用于客户端 JVM，build 实际跑在 daemon 里，不一定收得到；
+          # 走 GRADLE_USER_HOME/gradle.properties 才是官方保证生效的位置（只影响 runner，不改仓库）。
+          # 默认值：仓库重试 3 次、初始退避 125ms、连接超时 30s —— 对海外 runner 拉新坐标太紧。
+          GP="${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"
+          mkdir -p "$(dirname "$GP")"
+          {
+            echo "systemProp.org.gradle.internal.repository.max.tentatives=10"
+            echo "systemProp.org.gradle.internal.repository.max.retries=10"
+            echo "systemProp.org.gradle.internal.repository.initial.backoff=1000"
+            echo "systemProp.org.gradle.internal.http.connectionTimeout=60000"
+            echo "systemProp.org.gradle.internal.http.socketTimeout=120000"
+          } >> "$GP"
+          echo "Gradle 网络重试已放宽：$GP"
+          LOG="$RUNNER_TEMP/gradle-debug.log"
+          : > "$LOG"
+          ok=0
+          for attempt in 1 2 3; do
+            echo "===== 构建尝试 ${attempt}/3 ====="
+            if ./gradlew :app:assembleDebug --stacktrace --info 2>&1 | tee -a "$LOG"; then
+              ok=1
+              break
+            fi
+            echo "::warning::第 ${attempt} 次构建失败；若为插件解析超时/5xx，重试通常可恢复"
+            if [ "$attempt" -lt 3 ]; then sleep 15; fi
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "::error::debug 构建在 3 次尝试后仍失败"
+            grep -n "was not found\|Could not resolve\|FAILURE:" "$LOG" | head -20 || true
+            exit 1
+          fi
 
       - name: 校验签名
         run: |
@@ -157,24 +228,28 @@ jobs:
           if [ "${{ steps.sign.outputs.have }}" = "yes" ]; then
             echo "--- 低 SDK 区间（正式密钥，可同时看到 v2=true / v3=true）---"
             "$BUILD_TOOLS/apksigner" verify --min-sdk-version 24 --max-sdk-version 29 "$APK"
+            if "$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | grep -q 'CN=Android Debug'; then
+              echo "::error::已配置正式密钥，但 debug APK 仍是 Android Debug 证书（keystore 没生效）"
+              exit 1
+            fi
           else
             echo "本次使用 AGP 默认 debug 签名，不做 V2/V3 双方案断言"
           fi
 
       - name: 上传 APK 产物
         if: inputs.upload_artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: FKColorOS-debug-${{ steps.version.outputs.name }}
-          path: |
-            app/build/outputs/apk/debug/*.apk
-            app/build/outputs/mapping/debug/mapping.txt
+          # 只传 APK：debug 分支 isMinifyEnabled=false，mapping/debug/mapping.txt 根本不会生成，
+          # 旧配置把它列进 path，配合 if-no-files-found: error 会让整个上传步骤失败。
+          path: app/build/outputs/apk/debug/*.apk
           retention-days: ${{ inputs.retention_days }}
           if-no-files-found: error
 
       - name: 构建日志（失败时保留）
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gradle-debug-log-${{ github.run_number }}
           path: ${{ runner.temp }}/gradle-debug.log

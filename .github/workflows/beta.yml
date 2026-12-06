@@ -1,6 +1,6 @@
 name: beta
 
-# 手动触发入口：仓库页面 → Actions → 左侧选 "beta" → Run workflow
+# 手动触发入口：仓库页面 -> Actions -> 左侧选 "beta" -> Run workflow
 # 测试版场景：走 release 同一条链路（R8 + 字符串混淆 + 资源压缩），
 # 但版本名强制带 -beta 后缀，产物对外的 GitHub Release 一律标为 prerelease，
 # 用于真机验证、给测试者下发。正式分发请走 release 工作流。
@@ -37,7 +37,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: 检出源码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 校验签名密钥已配置
         id: sign
@@ -50,7 +50,7 @@ jobs:
         run: |
           set -euo pipefail
           # 只在"有没有值 / 形态对不对"层面判断，绝不回显密钥内容。
-          # 支持两种配法：① 单 Secret 打包（推荐）② 传统四项
+          # 支持两种配法：(1) 单 Secret 打包（推荐）(2) 传统四项
           mode=""
           if [ -n "$BUNDLE_BASE64" ]; then
             mode="bundle"
@@ -112,7 +112,9 @@ jobs:
           fi
           test -s keystore/guanhaoyun.jks
           grep -q '^storePassword=..*' keystore/keystore.properties
+          grep -q '^keyAlias=..*' keystore/keystore.properties
           echo "keystore=$(stat -c %s keystore/guanhaoyun.jks) 字节，properties 已生成（内容不回显）"
+
       - name: 确认 Android SDK 平台
         run: |
           set -euo pipefail
@@ -122,45 +124,67 @@ jobs:
             exit 1
           fi
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-          if [ ! -d "$SDK/platforms/android-37.0" ]; then
-            echo "::warning::镜像缺少 platforms;android-37.0，尝试在线安装"
-            SM="$(command -v sdkmanager || true)"
-            if [ -z "$SM" ]; then
-              SM="$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1 || true)"
+          echo "已安装 platforms："
+          ls -1 "$SDK"/platforms 2>/dev/null | sed 's/^/  /' || true
+          echo "已安装 build-tools："
+          ls -1 "$SDK"/build-tools 2>/dev/null | sed 's/^/  /' || true
+          # 不要写死 android-37.0：镜像里可能是 37.0 / 37.1 / 37.2，compileSdk=37 只要能匹配
+          # 任意 37.x 即可。旧逻辑既写死目录名、又用 `tail -5` 打印，缺了也看不出真实情况。
+          if [ -z "$(ls -d "$SDK"/platforms/android-37* 2>/dev/null | head -1 || true)" ]; then
+            echo "::warning::镜像缺少 platforms;android-37.x（compileSdk=37 需要），尝试在线安装"
+            SDKMANAGER="$(command -v sdkmanager || true)"
+            if [ -z "$SDKMANAGER" ]; then
+              SDKMANAGER="$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1 || true)"
             fi
-            if [ -z "$SM" ]; then
+            if [ -z "$SDKMANAGER" ]; then
               echo "::error::找不到 sdkmanager，无法补齐 compileSdk=37 所需平台"
               exit 1
             fi
-            yes | "$SM" --licenses >/dev/null 2>&1 || true
-            "$SM" "platforms;android-37.0" || "$SM" "platforms;android-37"
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" "platforms;android-37.0" || "$SDKMANAGER" "platforms;android-37" || true
+            ls -1 "$SDK"/platforms 2>/dev/null | sed 's/^/  /' || true
+            if [ -z "$(ls -d "$SDK"/platforms/android-37* 2>/dev/null | head -1 || true)" ]; then
+              echo "::error::补齐 platforms;android-37.x 失败"
+              exit 1
+            fi
           fi
-          ls -d "$SDK"/platforms/* | tail -5
 
       - name: 配置 JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
 
       - name: 配置 Gradle 缓存
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
-      # 插件解析失败时只看 "not found" 无法区分"仓库里没有"和"runner 连不上"，
-      # 这里直接把各仓库的 HTTP 状态打出来，便于定位。
-      - name: 检查插件仓库连通性
+      # 旧探针只查 lsparanoid 的 POM，而真正失败的坐标是 Kotlin 插件标记，
+      # 等于探针在故障时仍然全绿，毫无定位价值。这里改成探真实参与解析的坐标。
+      - name: 依赖仓库连通性预检
         run: |
           set -uo pipefail
-          P="org/lsposed/lsparanoid/org.lsposed.lsparanoid.gradle.plugin/0.6.0/org.lsposed.lsparanoid.gradle.plugin-0.6.0.pom"
-          for base in \
-            "https://repo1.maven.org/maven2" \
-            "https://maven.aliyun.com/repository/public" \
+          probe() {
+            local path="$1"; shift
+            echo "  坐标 $path"
+            for base in "$@"; do
+              code="$(curl -s -o /dev/null -m 25 -w '%{http_code}' "$base/$path" 2>/dev/null || echo ERR)"
+              echo "    $code  $base"
+            done
+          }
+          probe "org/jetbrains/kotlin/android/org.jetbrains.kotlin.android.gradle.plugin/2.5.0/org.jetbrains.kotlin.android.gradle.plugin-2.5.0.pom" \
+            "https://repo.maven.apache.org/maven2" \
             "https://plugins.gradle.org/m2" \
-            "https://jitpack.io" ; do
-            code="$(curl -s -o /dev/null -m 25 -w '%{http_code}' "$base/$P" || echo "ERR")"
-            echo "  $code  $base"
-          done
-          echo "（200 = 可解析；404 = 该仓库确实没有；ERR = 网络不通）"
+            "https://maven-central.storage-download.googleapis.com/maven2" \
+            "https://maven.aliyun.com/repository/public"
+          probe "org/jetbrains/kotlin/kotlin-gradle-plugin/2.5.0/kotlin-gradle-plugin-2.5.0.jar" \
+            "https://repo.maven.apache.org/maven2" \
+            "https://maven.aliyun.com/repository/public"
+          probe "org/lsposed/lsparanoid/org.lsposed.lsparanoid.gradle.plugin/0.6.0/org.lsposed.lsparanoid.gradle.plugin-0.6.0.pom" \
+            "https://repo.maven.apache.org/maven2" \
+            "https://maven.aliyun.com/repository/public"
+          probe "com/android/application/com.android.application.gradle.plugin/9.5.3/com.android.application.gradle.plugin-9.5.3.pom" \
+            "https://dl.google.com/dl/android/maven2"
+          echo "（200=可解析；404=该仓库确实没有；ERR=连不上；5xx=镜像侧故障，重试可恢复）"
 
       # 只改 runner 里的工作副本，仓库 app/version.properties 不动。
       # 版本号脚本只读 version.properties，所以这里先改文件再构建。
@@ -178,6 +202,12 @@ jobs:
           beta_code="$base_code"
           sed -i "s/^versionName=.*/versionName=${beta_name}/" app/version.properties
           sed -i "s/^versionCode=.*/versionCode=${beta_code}/" app/version.properties
+          # 回读确认（sed 在只读/编码异常时可能静默失败，beta 名错了会导致产物名与 tag 不一致）
+          actual="$(grep -E '^versionName=' app/version.properties | cut -d= -f2- | tr -d '\r')"
+          if [ "$actual" != "$beta_name" ]; then
+            echo "::error::version.properties 回读不一致：期望 $beta_name，实际 $actual"
+            exit 1
+          fi
           echo "name=$base_name" >> "$GITHUB_OUTPUT"
           echo "beta_name=$beta_name" >> "$GITHUB_OUTPUT"
           echo "code=$beta_code" >> "$GITHUB_OUTPUT"
@@ -185,9 +215,38 @@ jobs:
 
       - name: 构建 beta APK（release 链路）
         run: |
-          set -euo pipefail
+          set -uo pipefail
           chmod +x gradlew
-          ./gradlew :app:assembleRelease --stacktrace --info 2>&1 | tee "$RUNNER_TEMP/gradle-beta.log"
+          # Gradle 的 -D 只作用于客户端 JVM，build 实际跑在 daemon 里，不一定收得到；
+          # 走 GRADLE_USER_HOME/gradle.properties 才是官方保证生效的位置（只影响 runner，不改仓库）。
+          # 默认值：仓库重试 3 次、初始退避 125ms、连接超时 30s —— 对海外 runner 拉新坐标太紧。
+          GP="${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"
+          mkdir -p "$(dirname "$GP")"
+          {
+            echo "systemProp.org.gradle.internal.repository.max.tentatives=10"
+            echo "systemProp.org.gradle.internal.repository.max.retries=10"
+            echo "systemProp.org.gradle.internal.repository.initial.backoff=1000"
+            echo "systemProp.org.gradle.internal.http.connectionTimeout=60000"
+            echo "systemProp.org.gradle.internal.http.socketTimeout=120000"
+          } >> "$GP"
+          echo "Gradle 网络重试已放宽：$GP"
+          LOG="$RUNNER_TEMP/gradle-beta.log"
+          : > "$LOG"
+          ok=0
+          for attempt in 1 2 3; do
+            echo "===== 构建尝试 ${attempt}/3 ====="
+            if ./gradlew :app:assembleRelease --stacktrace --info 2>&1 | tee -a "$LOG"; then
+              ok=1
+              break
+            fi
+            echo "::warning::第 ${attempt} 次构建失败；若为插件解析超时/5xx，重试通常可恢复"
+            if [ "$attempt" -lt 3 ]; then sleep 15; fi
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "::error::beta 构建在 3 次尝试后仍失败"
+            grep -n "was not found\|Could not resolve\|FAILURE:" "$LOG" | head -20 || true
+            exit 1
+          fi
 
       - name: 校验签名（V2 + V3）
         run: |
@@ -199,6 +258,10 @@ jobs:
           "$BUILD_TOOLS/apksigner" verify --print-certs "$APK"
           echo "--- 低 SDK 区间（可同时看到 v2=true / v3=true）---"
           "$BUILD_TOOLS/apksigner" verify --min-sdk-version 24 --max-sdk-version 29 "$APK"
+          if "$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | grep -q 'CN=Android Debug'; then
+            echo "::error::beta APK 被签成 Android Debug 证书（keystore 没生效），不可下发"
+            exit 1
+          fi
 
       - name: 汇总产物信息
         id: apk
@@ -210,7 +273,7 @@ jobs:
           echo "size=$(stat -c %s "$APK")" >> "$GITHUB_OUTPUT"
 
       - name: 上传 APK 产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: FKColorOS-${{ steps.version.outputs.beta_name }}
           path: app/build/outputs/apk/release/*.apk
@@ -241,7 +304,7 @@ jobs:
 
       - name: 创建 GitHub Pre-release
         if: inputs.publish_release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: FKColorOS_v${{ steps.version.outputs.beta_name }}
           name: FKColorOS v${{ steps.version.outputs.beta_name }}（测试版）
@@ -252,7 +315,7 @@ jobs:
 
       - name: 构建日志（失败时保留）
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gradle-beta-log-${{ github.run_number }}
           path: ${{ runner.temp }}/gradle-beta.log
