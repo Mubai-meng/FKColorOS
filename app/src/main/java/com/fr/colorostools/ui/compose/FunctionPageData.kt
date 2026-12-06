@@ -120,6 +120,23 @@ internal object FunctionPageData {
         refresh(context.applicationContext, iconSizePx)
     }
 
+    /**
+     * 搜索页首帧兜底：快照未就绪时等预取发布；预取不在跑就直接构建一次。
+     *
+     * 只会在搜索页首次进入时调用一次，构建成本与启动预取相同；
+     * 构建结果仍走同一个 StateFlow 发布，功能树与搜索页拿到的是同一份快照。
+     */
+    suspend fun ensure(context: Context): FunctionPageSnapshot? = withContext(Dispatchers.IO) {
+        val current = _snapshot.value
+        // 旧快照可能是在索引为空时发布的（例如条件页被排除的旧版本）；
+        // 只要搜索索引为空就重建，避免搜索页一直用空快照。
+        if (current != null && current.searchEntries.isNotEmpty()) return@withContext current
+        val built = runCatching { buildSnapshot(context.applicationContext) }.getOrNull()
+            ?: return@withContext current
+        _snapshot.value = built
+        built
+    }
+
     private fun refresh(context: Context, iconSizePx: Int) {
         if (!building.compareAndSet(false, true)) return
         scope.launch {
@@ -144,9 +161,9 @@ internal object FunctionPageData {
         val specs = ScopePageRegistry.all()
         val indexed = LinkedHashMap<String, IndexedPage>(specs.size)
         specs.forEach { spec ->
-            // 手动隐藏 / 单 App 作用域未安装的页不入索引：功能树与全屏搜索用的是同一个判据
+            // 搜索索引要覆盖所有已安装作用域的页面：条件页（键盘布局子页、设备特性页等）
+            // 在功能树上可能不可见，但其开关仍应可搜到。功能树可见性在 rows 里单独过滤。
             runCatching {
-                if (!spec.isVisible(context)) return@runCatching
                 if (!ScopePageRegistry.isScopeAppPresent(context, spec)) return@runCatching
                 indexed[spec.pageKey] =
                     IndexedPage(pageTitle(context, spec), ScopePageRegistry.buildIndex(context, spec))
@@ -154,6 +171,7 @@ internal object FunctionPageData {
         }
         val rows = ScopePageRegistry.treeOrder.mapNotNull { key ->
             val spec = ScopePageRegistry[key] ?: return@mapNotNull null
+            if (!spec.isVisible(context)) return@mapNotNull null
             val page = indexed[key] ?: return@mapNotNull null
             // 自带整页渲染的特殊页（暗色模式列表/意图/自定义浮窗等）不声明共享行、索引恒空，
             // 空索引不代表不可见；判据与 ScopePageRegistry.hasVisibleContent 一致

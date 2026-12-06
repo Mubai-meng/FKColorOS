@@ -49,7 +49,7 @@ import com.fr.colorostools.ui.compose.components.material.MaterialFloatingBottom
 import com.fr.colorostools.ui.compose.components.miuix.MiuixBarItem
 import com.fr.colorostools.ui.compose.components.miuix.MiuixBottomBar
 import com.fr.colorostools.ui.compose.pages.HomePage
-import com.fr.colorostools.ui.compose.pages.LogPage
+import com.fr.colorostools.ui.compose.pages.SearchPage
 import com.fr.colorostools.ui.compose.pages.OtherPage
 import com.fr.colorostools.ui.compose.pages.SettingPage
 import com.fr.colorostools.ui.compose.pages.ThemeScreen
@@ -65,7 +65,7 @@ import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.GridView
 import top.yukonga.miuix.kmp.icon.extended.Home
-import top.yukonga.miuix.kmp.icon.extended.Notes
+import top.yukonga.miuix.kmp.icon.extended.Search
 import top.yukonga.miuix.kmp.icon.extended.Settings
 import top.yukonga.miuix.kmp.icon.extended.Tune
 import top.yukonga.miuix.kmp.nav.core.rememberNavController
@@ -80,7 +80,7 @@ internal enum class MainTab(val labelRes: Int, val icon: ImageVector) {
     Other(R.string.nav_other, MiuixIcons.GridView),
     Function(R.string.nav_function, MiuixIcons.Tune),
     Home(R.string.nav_home, MiuixIcons.Home),
-    Log(R.string.nav_log, MiuixIcons.Notes),
+    Search(R.string.nav_search, MiuixIcons.Search),
     Setting(R.string.nav_setting, MiuixIcons.Settings),
 }
 
@@ -136,7 +136,10 @@ fun MainShell(activity: MainActivity) {
                                 onOpenPage = { key, title -> navController.navigateTo(ScopeRoute(key, title)) },
                                 onOpenSearch = { navController.navigateTo(SearchRoute) },
                             )
-                            MainTab.Log -> LogPage()
+                            MainTab.Search -> SearchPage(
+                                isCurrentPage = isCurrentPage,
+                                onOpen = { route -> navController.navigateTo(route) },
+                            )
                             MainTab.Setting -> SettingPage(activity) { navController.navigateTo(ThemeRoute) }
                         }
                     }

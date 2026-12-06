@@ -14,9 +14,9 @@ import com.fr.colorostools.utils.SettingsPrefs
  *
  * 三组开关：
  *
- * 1. **核心解锁**：应用/页面白名单、场景触摸、停止闸、系统界面防误触、手动禁用名单。
- * 2. **性能与功耗**：长按时长、智能直连抢占、儿童/专注/省电模式（热路径）。
- * 3. **边界与隐私**：总开关、隐私同意、商品比价白名单。
+ * 1. **核心解锁**：总开关、应用/页面白名单、系统界面与桌面。
+ * 2. **性能与功耗**：长按触发时长。
+ * 3. **边界与隐私**：商品比价应用/页面白名单。
  *
  * 每个开关的 summary 都写明作用、副作用与性能/功耗影响；改动需重启小布识屏进程，
  * 首次打开总开关后钩子才在宿主进程里完成安装，之后拨动子开关即时生效
@@ -51,31 +51,10 @@ val DirectServiceSpec = ScopePageSpec(
         requiredScopes = scope,
     )
     switch(
-        key = DirectServiceConfig.KEY_UNLOCK_SCENE,
-        title = ctx.getString(R.string.direct_service_unlock_scene),
-        summary = ctx.getString(R.string.direct_service_unlock_scene_summary),
-        default = DirectServiceConfig.DEFAULT_UNLOCK_SCENE,
-        requiredScopes = scope,
-    )
-    switch(
-        key = DirectServiceConfig.KEY_BLOCK_STOP,
-        title = ctx.getString(R.string.direct_service_block_stop),
-        summary = ctx.getString(R.string.direct_service_block_stop_summary),
-        default = DirectServiceConfig.DEFAULT_BLOCK_STOP,
-        requiredScopes = scope,
-    )
-    switch(
         key = DirectServiceConfig.KEY_ALLOW_SYSTEM_UI,
         title = ctx.getString(R.string.direct_service_allow_system_ui),
         summary = ctx.getString(R.string.direct_service_allow_system_ui_summary),
         default = DirectServiceConfig.DEFAULT_ALLOW_SYSTEM_UI,
-        requiredScopes = scope,
-    )
-    switch(
-        key = DirectServiceConfig.KEY_RESPECT_LOCAL_DISABLE,
-        title = ctx.getString(R.string.direct_service_respect_local_disable),
-        summary = ctx.getString(R.string.direct_service_respect_local_disable_summary),
-        default = DirectServiceConfig.DEFAULT_RESPECT_LOCAL_DISABLE,
         requiredScopes = scope,
     )
 
@@ -90,38 +69,10 @@ val DirectServiceSpec = ScopePageSpec(
         default = DirectServiceConfig.DEFAULT_SHORT_PRESS,
         requiredScopes = scope,
     )
-    switch(
-        key = DirectServiceConfig.KEY_DISABLE_DIRECT_SKILL,
-        title = ctx.getString(R.string.direct_service_disable_direct_skill),
-        summary = ctx.getString(R.string.direct_service_disable_direct_skill_summary),
-        default = DirectServiceConfig.DEFAULT_DISABLE_DIRECT_SKILL,
-        requiredScopes = scope,
-    )
-    switch(
-        key = DirectServiceConfig.KEY_UNLOCK_FOCUS_MODE,
-        title = ctx.getString(R.string.direct_service_unlock_focus_mode),
-        summary = ctx.getString(R.string.direct_service_unlock_focus_mode_summary),
-        default = DirectServiceConfig.DEFAULT_UNLOCK_FOCUS_MODE,
-        requiredScopes = scope,
-    )
 
     category(
         ctx.getString(R.string.direct_service_category_boundary),
         ctx.getString(R.string.direct_service_category_boundary_summary),
-    )
-    switch(
-        key = DirectServiceConfig.KEY_BYPASS_SWITCH,
-        title = ctx.getString(R.string.direct_service_bypass_switch),
-        summary = ctx.getString(R.string.direct_service_bypass_switch_summary),
-        default = DirectServiceConfig.DEFAULT_BYPASS_SWITCH,
-        requiredScopes = scope,
-    )
-    switch(
-        key = DirectServiceConfig.KEY_BYPASS_PRIVACY,
-        title = ctx.getString(R.string.direct_service_bypass_privacy),
-        summary = ctx.getString(R.string.direct_service_bypass_privacy_summary),
-        default = DirectServiceConfig.DEFAULT_BYPASS_PRIVACY,
-        requiredScopes = scope,
     )
     switch(
         key = DirectServiceConfig.KEY_SHOP_ALL_APPS,

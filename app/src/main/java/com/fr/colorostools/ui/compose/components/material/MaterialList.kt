@@ -574,8 +574,7 @@ fun MaterialTextField(
 
     MaterialListItem(
         modifier = modifier
-            .bringIntoViewRequester(bringIntoViewRequester)
-            .focusRequester(focusRequester),
+            .bringIntoViewRequester(bringIntoViewRequester),
         colors = colors,
         onClick = { focusRequester.requestFocus() },
         leadingContent = leadingContent,

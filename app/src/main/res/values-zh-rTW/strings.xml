@@ -6,7 +6,6 @@
     <string name="nav_function">功能</string>
     <string name="nav_home">主页</string>
     <string name="nav_other">其他</string>
-    <string name="nav_log">日誌</string>
     <string name="nav_setting">設定</string>
     <string name="fragment_source">源代码</string>
     <!-- Settings -->
@@ -1078,7 +1077,6 @@
     <string name="log_save_failed">LOG 保存失败！</string>
     <string name="log_data_is_empty">LOG数据为空!</string>
     <string name="log_no_data">无异常数据</string>
-    <string name="log_placeholder">頁面重新規劃中</string>
     <string name="log_filter_title">输入要过滤的内容</string>
     <string name="log_filter_layout_hint">例如包名、内容等</string>
     <!--Tile-->

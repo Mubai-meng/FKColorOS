@@ -6,7 +6,6 @@
     <string name="nav_function">功能</string>
     <string name="nav_home">主页</string>
     <string name="nav_other">其他</string>
-    <string name="nav_log">日誌</string>
     <string name="nav_setting">設定</string>
     <string name="fragment_source">源代码</string>
     <!-- Settings -->

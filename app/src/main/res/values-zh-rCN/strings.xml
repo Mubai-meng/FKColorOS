@@ -6,7 +6,10 @@
     <string name="nav_function">功能</string>
     <string name="nav_home">主页</string>
     <string name="nav_other">其他</string>
-    <string name="nav_log">日志</string>
+    <string name="nav_search">搜索</string>
+    <string name="search_history">最近搜索</string>
+    <string name="search_history_clear">清空搜索历史</string>
+    <string name="search_empty_hint">输入关键词搜索功能与设置</string>
     <string name="nav_setting">设置</string>
     <string name="fragment_source">源代码</string>
     <!-- Settings -->
@@ -1331,7 +1334,6 @@
     <string name="scope_gate_failed">作用域请求失败</string>
 
     <!-- 日志 -->
-    <string name="log_placeholder">页面重新规划中</string>
     <string name="enable_log">启用详细日志</string>
     <string name="enable_log_summary">开启后所有日志都输出到 LSPosed 日志页；关闭时只输出错误日志</string>
 
@@ -1661,28 +1663,14 @@
     <string name="direct_service_enable_summary">本页总开关。只装模块不会改变任何行为；首次开启需要重启小布识屏进程以完成钩子安装，之后开关即时生效，关闭后恢复原生判定。</string>
     <string name="direct_service_unlock_apps">解除应用与页面白名单</string>
     <string name="direct_service_unlock_apps_summary">放行内置白名单外的应用，并清空应用、Activity、控件与 OCR 黑名单。副作用：银行、支付等原本禁止识屏的界面也会被读取，敏感内容可能出现在识别结果里。开销：每次前台应用切换一次缓存布尔判断，无扫描、无线程。</string>
-    <string name="direct_service_unlock_scene">解除分屏、小窗与输入法限制</string>
-    <string name="direct_service_unlock_scene_summary">允许在分屏、小窗、口袋工作室、导航栏与键盘区域识屏。副作用：键盘上长按也可能触发识别，分屏或小窗下卡片可能遮挡内容；相机页与悬浮助手窗口保留原生拒绝。开销：每次长按一次常量返回。</string>
-    <string name="direct_service_block_stop">拒绝后不停止识屏服务</string>
-    <string name="direct_service_block_stop_summary">限制命中后不再停止无障碍服务，避免每次拒绝都杀进程再拉起。副作用：服务在异常场景下继续驻留，待机功耗略增；在系统设置里关闭小布识屏仍会走正常广播停止。开销：仅拒绝路径一次字符串前缀判断。</string>
     <string name="direct_service_allow_system_ui">允许在系统界面与桌面识屏</string>
     <string name="direct_service_allow_system_ui_summary">同时允许在系统界面、桌面、最近任务与截屏界面上长按识屏。副作用：桌面长按图标可能被识屏抢占，图标菜单会受影响。默认关闭。开销：无。</string>
-    <string name="direct_service_respect_local_disable">尊重应用内手动禁用名单</string>
-    <string name="direct_service_respect_local_disable_summary">若你在小布识屏设置里手动禁用了某应用，仍保持禁用。副作用：这些应用解除白名单后也不会生效。开销：每次应用切换多一次名单查询（低频）。</string>
     <string name="direct_service_category_perf">性能与功耗</string>
     <string name="direct_service_category_perf_summary">以下开关影响长按延迟、主线程阻塞与系统热路径调用频率，开启前请先看副作用。</string>
     <string name="direct_service_short_press">缩短长按触发时间</string>
     <string name="direct_service_short_press_summary">触发从 2000ms 降到 400ms，加载等待从 1600ms 降到 300ms，动画降到 150ms。收益：每次识别少等约 1.6 秒亮屏，降低触摸采样与动画功耗。副作用：滑动列表或长按图标时更容易误触。</string>
-    <string name="direct_service_disable_direct_skill">关闭智能直连抢占</string>
-    <string name="direct_service_disable_direct_skill_summary">阻止智能直连规则替换普通识屏，并消除最多 3×200ms 的主线程重试。收益：减少卡顿与唤醒。副作用：直达服务卡片不再出现，只保留普通识屏卡片。</string>
-    <string name="direct_service_unlock_focus_mode">解除儿童、专注与省电模式</string>
-    <string name="direct_service_unlock_focus_mode_summary">允许在儿童模式、专注模式、超级省电与禅定模式下识屏。副作用：这些模式不再阻断识别，可能绕过家长或专注约束。实现需拦截 Settings.Global.getInt 这一系统全局热路径，每次设置读取多一次字符串比较，默认关闭。</string>
     <string name="direct_service_category_boundary">边界与隐私</string>
     <string name="direct_service_category_boundary_summary">以下开关会跳过系统或应用自身的保护判定，副作用较大，默认关闭。</string>
-    <string name="direct_service_bypass_switch">忽略小布识屏总开关</string>
-    <string name="direct_service_bypass_switch_summary">即使系统设置里关闭小布识屏，仍保持可用。副作用：与系统开关状态不一致，依赖该开关的提示或引导可能异常。默认关闭。</string>
-    <string name="direct_service_bypass_privacy">跳过隐私同意与更新</string>
-    <string name="direct_service_bypass_privacy_summary">跳过首次隐私同意与隐私版本更新弹窗。副作用：绕过用户协议与隐私告知，涉及个人数据处理。默认关闭。</string>
     <string name="direct_service_shop_all_apps">商品比价全应用可用</string>
     <string name="direct_service_shop_all_apps_summary">移除淘宝、天猫、京东的页面白名单限制。副作用：非购物页面也可能弹出比价卡片，识别结果可能不准确。默认关闭。</string>
 </resources>

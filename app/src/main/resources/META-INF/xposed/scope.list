@@ -150,10 +150,9 @@ com.oplus.screenshot
 # 详见 hook/hookers/MarketDownloadDecoupleHook.kt 类文档。
 com.heytap.market
 
-# 小布识屏（com.coloros.colordirectservice）：识屏限制解除（应用/页面白名单、场景、长按参数）。
+# 小布识屏（com.coloros.colordirectservice）：应用/页面白名单与长按参数限制解除。
 # 2026-12-05 逆向实证（小布识屏 17.7.14 / ColorOS 17 / API 37）：
-#   - 规则总库 ConfigTextASFileReader（应用/Activity/控件/OCR 黑名单与白名单）；
-#   - 统一停止闸 ColorTextAccessibilityService#h(String)，任何拒绝都走 stopSelf + STOP_CLIENT；
-#   - com.coloros.directui 未安装（清单 isCombineDirectUI=true，识屏 UI 已并入本包）；
-#   - 相机页/悬浮助手窗口（混淆类 bb4）不挂钩，保留原生防误触。
+#   - 规则总库 ConfigTextASFileReader（应用/Activity/控件/OCR 黑名单与白名单、长按时长）；
+#   - 自身/系统界面拒绝 ColorTextAccessibilityService#p(pkg)；
+#   - com.coloros.directui 未安装（清单 isCombineDirectUI=true，识屏 UI 已并入本包）。
 com.coloros.colordirectservice
