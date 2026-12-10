@@ -167,13 +167,16 @@ internal object OplusKeyboardHook {
      * tracker 清理路径，开关刚关掉那一刻残留的跟踪状态就清不掉了。
      */
     private fun onDispatchTouch(chain: XposedInterface.Chain): Any? {
+        // 开关先判：本钩子挂在 View#dispatchTouchEvent 上，进程内每个 View 的每次触摸都会进来。
+        // 关闭时连 thisObject 转型与 getArg 都不必做。
+        if (!SwipeConfig.load().enabled) return chain.proceed()
         val view = chain.thisObject as? View ?: return chain.proceed()
-        val event = chain.args.getOrNull(0) as? MotionEvent ?: return chain.proceed()
+        val event = chain.getArg(0) as? MotionEvent ?: return chain.proceed()
 
         return runCatching {
-            if (!SwipeConfig.load().enabled) return@runCatching chain.proceed()
             if (!isKeyboardView(view)) return@runCatching chain.proceed()
-            keyboardViewRef = WeakReference(view)
+            // 引用未变就不重建 WeakReference（原实现每个触摸事件都 new 一个）
+            if (keyboardViewRef.get() !== view) keyboardViewRef = WeakReference(view)
             // 首次识别出键盘视图时补挂绘制钩子（此时才知道具体类）
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                 ensureDrawHook(view)
@@ -280,8 +283,10 @@ internal object OplusKeyboardHook {
                     override fun intercept(chain: XposedInterface.Chain): Any? {
                         val r = chain.proceed()
                         runCatching {
+                            // 先判标签开关（volatile 读）：关着时连 canvas 参数都不必取。
+                            if (!SwipeGesture.labelsActive()) return@runCatching
                             val v = chain.thisObject as? View ?: return@runCatching
-                            val canvas = chain.args.getOrNull(0) as? android.graphics.Canvas
+                            val canvas = chain.getArg(0) as? android.graphics.Canvas
                                 ?: return@runCatching
                             // 编辑框是密码时标签也不该露出（等于泄露「这里可复制/粘贴」）
                             SwipeGesture.drawLabels(v, canvas)
@@ -353,7 +358,7 @@ internal object OplusKeyboardHook {
             HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     runCatching {
-                        ImeRuntime.captureStartInput(chain.args.getOrNull(0) as? EditorInfo)
+                        ImeRuntime.captureStartInput(chain.getArg(0) as? EditorInfo)
                         (chain.thisObject as? InputMethodService)?.let {
                             ImeRuntime.captureIme(it)
                             ensureConcreteHooks(it.javaClass)
@@ -405,11 +410,9 @@ internal object OplusKeyboardHook {
             HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     val r = chain.proceed()
+                    if (!SwipeConfig.load().enabled) return r
                     runCatching {
-                        val a = chain.args
-                        val newStart = (a.getOrNull(0) as? Int) ?: -1
-                        val newEnd = (a.getOrNull(1) as? Int) ?: -1
-                        ImeRuntime.captureSelection(newStart, newEnd)
+                        ImeRuntime.captureSelection(chain.getArg(0) as? Int ?: -1, chain.getArg(1) as? Int ?: -1)
                     }
                     return r
                 }

@@ -26,32 +26,30 @@ object Reflect {
 
     private val NOT_FOUND = Any()
 
-    private data class ClassKey(val loader: ClassLoader?, val fqn: String)
-
-    private data class FieldKey(val cls: Class<*>, val name: String)
-
-    private data class MethodKey(
-        val cls: Class<*>,
-        val name: String,
-        val paramCount: Int,
-        val types: String,
-        val deep: Boolean,
-    )
-
-    private val classCache = ConcurrentHashMap<ClassKey, Any>()
-    private val fieldCache = ConcurrentHashMap<FieldKey, Any>()
-    private val methodCache = ConcurrentHashMap<MethodKey, Any>()
+    /**
+     * 缓存键用**嵌套 Map** 而不是 data class：
+     *
+     * 外层键是天然单例/已存在的对象（类加载器、`Class`），内层键是方法名/字段名这类
+     * 复用的字符串。这样热路径上的查询只做 Map 查找，**不再为每次调用分配一个键对象**
+     * —— `FieldKey` / `MethodKey` / `ClassKey` 在每帧路径上曾是纯 GC 压力。
+     */
+    private val classCache = ConcurrentHashMap<ClassLoader?, ConcurrentHashMap<String, Any>>()
+    private val fieldCache = ConcurrentHashMap<Class<*>, ConcurrentHashMap<String, Any>>()
+    private val methodCache =
+        ConcurrentHashMap<Class<*>, ConcurrentHashMap<String, ConcurrentHashMap<Int, Any>>>()
 
     fun classOrNull(loader: ClassLoader?, fqn: String): Class<*>? {
-        val key = ClassKey(loader, fqn)
-        val hit = classCache[key]
+        val perLoader = classCache[loader] ?: classCache.computeIfAbsent(loader) {
+            ConcurrentHashMap()
+        }
+        val hit = perLoader[fqn]
         if (hit != null) return if (hit === NOT_FOUND) null else hit as Class<*>
         val v: Any = try {
             Class.forName(fqn, false, loader)
         } catch (t: Throwable) {
             NOT_FOUND
         }
-        classCache[key] = v
+        perLoader[fqn] = v
         return if (v === NOT_FOUND) null else v as Class<*>
     }
 
@@ -60,11 +58,13 @@ object Reflect {
     /** 逐级向上找字段（含私有）；结果（含"未找到"）进缓存 */
     fun findField(cls: Class<*>?, name: String): Field? {
         if (cls == null) return null
-        val key = FieldKey(cls, name)
-        val hit = fieldCache[key]
+        val perClass = fieldCache[cls] ?: fieldCache.computeIfAbsent(cls) {
+            ConcurrentHashMap()
+        }
+        val hit = perClass[name]
         if (hit != null) return if (hit === NOT_FOUND) null else hit as Field
         val v: Any = resolveField(cls, name) ?: NOT_FOUND
-        fieldCache[key] = v
+        perClass[name] = v
         return if (v === NOT_FOUND) null else v as Field
     }
 
@@ -133,8 +133,14 @@ object Reflect {
         deep: Boolean,
     ): Method? {
         if (cls == null) return null
-        val key = MethodKey(cls, name, paramCount, typesKey(paramSimpleNames), deep)
-        val hit = methodCache[key]
+        // 常见路径（无参数类型约束）直接用已有的 name 字符串作键，零分配；
+        // 带类型约束的少数调用才拼一次 name+types。
+        val nameKey = if (paramSimpleNames.isEmpty()) name else name + '|' + typesKey(paramSimpleNames)
+        val byName = methodCache[cls] ?: methodCache.computeIfAbsent(cls) { ConcurrentHashMap() }
+        val byShape = byName[nameKey] ?: byName.computeIfAbsent(nameKey) { ConcurrentHashMap() }
+        // 最内层键 = 参数个数 << 1 | deep（小整数，命中 Integer 缓存，不新建对象）
+        val shapeKey = (paramCount shl 1) or (if (deep) 1 else 0)
+        val hit = byShape[shapeKey]
         if (hit != null) return if (hit === NOT_FOUND) null else hit as Method
         val found = if (deep) {
             resolveMethodDeep(cls, name, paramCount, paramSimpleNames)
@@ -142,7 +148,7 @@ object Reflect {
             resolveMethod(cls, name, paramCount, paramSimpleNames)
         }
         val v: Any = found ?: NOT_FOUND
-        methodCache[key] = v
+        byShape[shapeKey] = v
         return if (v === NOT_FOUND) null else v as Method
     }
 
@@ -184,10 +190,21 @@ object Reflect {
         return null
     }
 
-    /** `paramSimpleNames` → 稳定的缓存键片段（空表直接短路，零分配） */
+    /**
+     * `paramSimpleNames` → 稳定的缓存键片段。
+     *
+     * 只在「带参数类型约束」的调用上才会走到，但那种调用也可能在热路径上
+     * （如 `addToStopping` 的 `1 to "String"`），所以按 Map **身份** 缓存结果，
+     * 同一个 Map 实例只拼一次。
+     */
+    private val typesKeyCache = ConcurrentHashMap<Map<Int, String>, String>()
+
     private fun typesKey(m: Map<Int, String>): String {
         if (m.isEmpty()) return ""
-        return m.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value}" }
+        typesKeyCache[m]?.let { return it }
+        val v = m.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value}" }
+        typesKeyCache[m] = v
+        return v
     }
 
     /** 按「参数个数 + 每个位置的期望类型（可空表示任意）」找方法；比名字更抗混淆 */

@@ -137,6 +137,10 @@ internal object AutoBrightnessHook {
     }
 
     fun install() {
+        // 先填热路径快照：`shouldSkipProcessing` 与 `boost` 都读它，
+        // 而且在 oplusLux 装不上（走 AOSP 兜底、不起 watcher 线程）时也有值。
+        lastFingerprint = fingerprint()
+        refreshSnapshot()
         val oplusLux = installOplusLux()
         // 暗环境降亮度：即使 lux 放大，长时间亮屏后它也会把结果压回去。
         // 失败不阻塞主链路（不同 ROM 可能没有这个后处理特性）。
@@ -217,8 +221,10 @@ internal object AutoBrightnessHook {
             HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     val self = chain.thisObject
-                    // 多显示器时只认 displayId == 0（主屏）：别把外接屏的控制器当成主屏
-                    if (self != null && isPrimaryDisplay(self) && abcInstance == null) {
+                    // 多显示器时只认 displayId == 0（主屏）：别把外接屏的控制器当成主屏。
+                    // 顺序有讲究：`abcInstance == null` 排在前，捕获完成后就**不再反射读 mDisplayId**
+                    // （原先 isPrimaryDisplay 在前，环境光回调 1–10Hz 会持续付一次字段反射）。
+                    if (self != null && abcInstance == null && isPrimaryDisplay(self)) {
                         abcInstance = self
                     }
                     return chain.proceed()
@@ -415,7 +421,8 @@ internal object AutoBrightnessHook {
             m.isAccessible = true
             HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
-                    if (!enabled()) return chain.proceed()
+                    // 读热路径快照而非每次 prefs：本钩子在每次 postProcessing 都要跑（1–10Hz）
+                    if (params?.enabled != true) return chain.proceed()
                     // 主动判定「无需处理」⇒ postProcessing 提前返回，不再 adjustBrightness 压暗
                     return true
                 }

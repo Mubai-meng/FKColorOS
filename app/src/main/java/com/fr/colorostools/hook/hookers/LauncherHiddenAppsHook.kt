@@ -331,8 +331,33 @@ internal object LauncherHiddenAppsHook {
      * ⚠️ `isInState` 声明在父类 `StatefulActivity` 上 ⇒ 必须 [Reflect.callDeep]；
      * `NORMAL` 是静态字段，取法要按静态读（`Reflect.getField(null, …)` 拿不到）。
      */
+    /**
+     * 桌面是否处于 `LauncherState.NORMAL`（带 TTL）。
+     *
+     * 本函数在 `DragLayer#dispatchTouchEvent` 里被调用 —— 滑动桌面时**每秒十百次**，
+     * 而它内部是 `classOrNull` + `callDeep("isInState")` 一整套反射（每次一个
+     * `MethodKey` 分配 + CHM 查表 + vararg）。300ms 的窗口内桌面状态不会变，
+     * 共享一次判定完全安全。
+     */
+    @Volatile
+    private var normalStateCacheResult = false
+
+    @Volatile
+    private var normalStateCacheAt = 0L
+
     private fun isLauncherInNormalState(ctx: Context?): Boolean {
         if (ctx == null) return false
+        val now = SystemClock.uptimeMillis()
+        if (normalStateCacheAt != 0L && now - normalStateCacheAt < GATE_CACHE_TTL_MS) {
+            return normalStateCacheResult
+        }
+        val result = computeLauncherInNormalState(ctx)
+        normalStateCacheResult = result
+        normalStateCacheAt = now
+        return result
+    }
+
+    private fun computeLauncherInNormalState(ctx: Context): Boolean {
         val launcherCls = Reflect.classOrNull(HookEnv.classLoader, CLS_LAUNCHER) ?: return false
         if (!launcherCls.isInstance(ctx)) return false
         val normalState = normalLauncherState() ?: return false

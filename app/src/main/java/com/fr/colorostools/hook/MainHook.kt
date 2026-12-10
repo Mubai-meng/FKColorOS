@@ -250,7 +250,7 @@ class MainHook : XposedModule() {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     val r = chain.proceed()
                     runCatching {
-                        val application = chain.args.getOrNull(0) as? android.app.Application
+                        val application = chain.getArg(0) as? android.app.Application
                         application?.let { HookEnv.bindAppContext(it.applicationContext) }
                     }
                     return r

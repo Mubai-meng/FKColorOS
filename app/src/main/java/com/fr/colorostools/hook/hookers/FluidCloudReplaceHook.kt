@@ -124,7 +124,7 @@ object FluidCloudReplaceHook {
         HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
             override fun intercept(chain: XposedInterface.Chain): Any? {
                 val r = chain.proceed()
-                runCatching { rewriteTextIntent(chain.thisObject, r, chain.args.getOrNull(0)) }
+                runCatching { rewriteTextIntent(chain.thisObject, r, chain.getArg(0)) }
                     .onFailure { LogUtils.e(TAG, "parseIntent", "改写异常，放行", true) }
                 return r
             }

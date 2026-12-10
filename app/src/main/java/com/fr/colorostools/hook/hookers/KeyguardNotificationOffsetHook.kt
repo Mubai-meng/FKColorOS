@@ -5,6 +5,7 @@ import com.fr.colorostools.hook.HookEnv
 import com.fr.colorostools.ref.Reflect
 import com.fr.colorostools.utils.LogUtils
 import io.github.libxposed.api.XposedInterface
+import java.lang.reflect.Method
 
 /**
  * 功能：**锁屏通知区域下移**（宿主 `com.android.systemui`）。
@@ -196,8 +197,40 @@ internal object KeyguardNotificationOffsetHook {
      * 该方法声明在面板基类上（不在 VC 自己的 declaredMethods 里），
      * 用 `callByName` 会恒返回 null 且不报错 —— 现象就是「非锁屏也偏移」。
      */
-    private fun isKeyguardShowing(panel: Any?): Boolean =
-        Reflect.callDeep(panel, "isKeyguardShowing") as? Boolean ?: false
+    private fun isKeyguardShowing(panel: Any?): Boolean {
+        if (panel == null) return false
+        // 句柄按类只解析一次：本函数在拖拽通知栏时**每帧**被调用，
+        // 原先每次都走 callDeep → findMethodDeep（分配 MethodKey + CHM 查表 + vararg 空数组）。
+        val m = keyguardShowingHandle(panel.javaClass) ?: return false
+        return runCatching { m.invoke(panel) as? Boolean }.getOrNull() ?: false
+    }
+
+    @Volatile
+    private var keyguardHandleOwner: Class<*>? = null
+
+    @Volatile
+    private var keyguardHandle: Method? = null
+
+    /** `isKeyguardShowing()` 的方法句柄（类不只有一种时按类缓存） */
+    private fun keyguardShowingHandle(cls: Class<*>): Method? {
+        if (keyguardHandleOwner === cls) return keyguardHandle
+        synchronized(this) {
+            if (keyguardHandleOwner === cls) return keyguardHandle
+            // 声明在面板基类上，所以找 0 参同名方法时要沿继承链
+            var c: Class<*>? = cls
+            var found: Method? = null
+            while (c != null && c != Any::class.java) {
+                found = runCatching {
+                    c.getDeclaredMethod("isKeyguardShowing").apply { isAccessible = true }
+                }.getOrNull()
+                if (found != null) break
+                c = c.superclass
+            }
+            keyguardHandleOwner = cls
+            keyguardHandle = found
+            return found
+        }
+    }
 }
 
 /**

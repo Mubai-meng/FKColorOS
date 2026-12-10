@@ -12,6 +12,7 @@ import com.fr.colorostools.ref.Reflect
 import com.fr.colorostools.utils.LogUtils
 import io.github.libxposed.api.XposedInterface
 import java.lang.ref.WeakReference
+import java.lang.reflect.Method
 
 /**
  * 功能：**悬浮小窗贴边挂机** + **贴边挂机静音** + **贴边小窗显示为白色竖条**（宿主 = system_server）。
@@ -117,10 +118,39 @@ internal object FloatWindowEdgeHangHook {
     private const val BAR_WIDTH_DP = 4
     private const val BAR_EDGE_DP = 8
 
+    /** 开关读取结果的复用窗口（ms）：热路径上避免逐次读 remote prefs */
+    private const val ENABLED_TTL_MS = 1_000L
+
     // ------------------------------------------------------------ 状态
 
     /** 当前处于「贴边挂机」的 taskId 集合 */
     private val hungIds: MutableSet<Int> = java.util.Collections.synchronizedSet(HashSet())
+
+    /**
+     * [hungIds] 的无锁读副本，**热路径只能读它**。
+     *
+     * `Collections.synchronizedSet` 连 `isEmpty()` 都要拿一次 monitor，而这个类把判断
+     * 放在了 `WindowState#canReceiveKeys/canReceiveTouchInput`（输入分发，每秒十百次）
+     * 与 `Task#prepareSurfaces`（每帧每任务）上 —— 空闲态稳态就在抢锁。
+     * 写入侧仍在锁内，并同步维护这个计数。
+     */
+    @Volatile
+    private var hungCount = 0
+
+    /** 增删 [hungIds] 时同步维护 [hungCount] */
+    private fun markHung(taskId: Int) {
+        synchronized(hungIds) {
+            if (hungIds.add(taskId)) hungCount = hungIds.size
+        }
+    }
+
+    private fun unmarkHung(taskId: Int): Boolean {
+        synchronized(hungIds) {
+            val removed = hungIds.remove(taskId)
+            if (removed) hungCount = hungIds.size
+            return removed
+        }
+    }
 
     /** taskId → Task（弱引用，只用于解锁后纠正焦点时取对象） */
     private val hungTasks: MutableMap<Int, WeakReference<Any>> =
@@ -185,8 +215,8 @@ internal object FloatWindowEdgeHangHook {
             HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     val previous = edgeExitTask.get()
-                    val exitTo = chain.args.getOrNull(2) as? Int
-                    edgeExitTask.set(if (exitTo == EXIT_TO_FLOAT) chain.args.getOrNull(0) else null)
+                    val exitTo = chain.getArg(2) as? Int
+                    edgeExitTask.set(if (exitTo == EXIT_TO_FLOAT) chain.getArg(0) else null)
                     try {
                         val r = chain.proceed()
                         afterExit(chain)
@@ -205,8 +235,8 @@ internal object FloatWindowEdgeHangHook {
 
     /** 贴边退出提交完成后：若该任务仍在挂机，重新把焦点交给它下面的窗口 */
     private fun afterExit(chain: XposedInterface.Chain) {
-        val task = chain.args.getOrNull(0) ?: return
-        if (hungIds.isEmpty()) return
+        val task = chain.getArg(0) ?: return
+        if (hungCount == 0) return
         runCatching {
             val wm = Reflect.getField(task, "mWmService") ?: return
             val lock = Reflect.getField(wm, "mGlobalLock") ?: return
@@ -221,7 +251,7 @@ internal object FloatWindowEdgeHangHook {
         val cls = Reflect.classOrNull(HookEnv.classLoader, CLS_WINDOW_STATE) ?: return false
         val reject = object : XposedInterface.Hooker {
             override fun intercept(chain: XposedInterface.Chain): Any? {
-                if (hungIds.isEmpty()) return chain.proceed()
+                if (hungCount == 0) return chain.proceed()
                 return runCatching {
                     if (isActiveHungTask(Reflect.callByName(chain.thisObject, "getTask"))) false else chain.proceed()
                 }.getOrElse { chain.proceed() }
@@ -251,8 +281,12 @@ internal object FloatWindowEdgeHangHook {
         return runCatching {
             HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
-                    // 只拦「贴边成浮窗」这一路，普通退栈照旧
-                    if (chain.args.lastOrNull() != "startToFloatAnimation") return chain.proceed()
+                    // 空闲态先零分配早退：addToStopping 每次 Activity 停止都会进来
+                    if (hungCount == 0) return chain.proceed()
+                    // 只拦「贴边成浮窗」这一路，普通退栈照旧。
+                    // 最后一个参数才是导致原因（2 参版在索引 1、3 参版在索引 2）。
+                    val last = chain.executable.parameterCount - 1
+                    if (last < 0 || chain.getArg(last) != "startToFloatAnimation") return chain.proceed()
                     return runCatching {
                         val task = Reflect.callByName(chain.thisObject, "getTask")
                         if (isActiveHungTask(task)) null else chain.proceed()
@@ -277,7 +311,7 @@ internal object FloatWindowEdgeHangHook {
             HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     val task = chain.thisObject ?: return chain.proceed()
-                    if (hungIds.isEmpty()) return chain.proceed()
+                    if (hungCount == 0) return chain.proceed()
                     val taskId = (Reflect.getField(task, "mTaskId") as? Int) ?: return chain.proceed()
                     if (!hungIds.contains(taskId)) return chain.proceed()
 
@@ -307,14 +341,40 @@ internal object FloatWindowEdgeHangHook {
             return
         }
         val sc = Reflect.callDeep(task, "getSurfaceControl") ?: return
-        if (Reflect.callByName(sc, "isValid") != true) return
+        val isValid = hideHandles.scIsValid ?: resolveIsValid(sc) ?: return
+        if (runCatching { isValid.invoke(sc) }.getOrNull() != true) return
         val tx = Reflect.callDeep(task, "getSyncTransaction") ?: return
-        Reflect.callByName(tx, "hide", sc)
-        // 每次重画都要 hide，日志只在首次打一条（避免刷屏）
+        val hide = hideHandles.txHide ?: resolveTxHide(tx) ?: return
+        runCatching { hide.invoke(tx, sc) }
         if (hiddenLogged.add(taskId)) {
             LogUtils.d(TAG, "prepareSurfaces", "已隐藏挂机任务 $taskId 的画面（之后每轮重画都会再隐藏）")
         }
     }
+
+    /**
+     * hide 链的方法句柄（首次用到时各解析一次）。
+     *
+     * `hideSurface` 在挂机期间**每帧每任务**执行，`getSurfaceControl` / `getSyncTransaction`
+     * 已经走 `Reflect.callDeep` 的缓存，但 `isValid` 与 `hide` 原先每次都要重新走一遍
+     * `findMethod*`（分配 `MethodKey` + CHM 查表）。句柄只在类上查一次即可。
+     */
+    private class HideHandles {
+        @Volatile var scIsValid: Method? = null
+        @Volatile var txHide: Method? = null
+    }
+
+    private val hideHandles = HideHandles()
+
+    private fun resolveIsValid(sc: Any): Method? = runCatching {
+        sc.javaClass.getMethod("isValid").apply { isAccessible = true }
+    }.getOrNull()?.also { hideHandles.scIsValid = it }
+
+    private fun resolveTxHide(tx: Any): Method? = runCatching {
+        tx.javaClass.methods.firstOrNull {
+            it.name == "hide" && it.parameterCount == 1 &&
+                it.parameterTypes[0].name.contains("SurfaceControl")
+        }
+    }.getOrNull()?.apply { runCatching { isAccessible = true } }?.also { hideHandles.txHide = it }
 
     /** 已经打过「已隐藏」日志的 taskId，仅用于抑制日志刷屏 */
     private val hiddenLogged: MutableSet<Int> = java.util.Collections.synchronizedSet(HashSet())
@@ -345,7 +405,7 @@ internal object FloatWindowEdgeHangHook {
             HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     if (!coreReady || !enabled()) return chain.proceed()
-                    val target = chain.args.getOrNull(0) ?: return chain.proceed()
+                    val target = chain.getArg(0) ?: return chain.proceed()
                     // 只介入「本次贴边成浮窗」这一路
                     if (target !== edgeExitTask.get()) return chain.proceed()
 
@@ -355,7 +415,7 @@ internal object FloatWindowEdgeHangHook {
                         if (!isTaskInFloatingList(taskId)) return@runCatching chain.proceed()
 
                         // 先登记再算焦点，让本次计算就排除隐藏小窗的输入窗口
-                        hungIds.add(taskId)
+                        markHung(taskId)
                         hungTasks[taskId] = WeakReference(target)
                         focusTaskBehind(target)
                         if (muteEnabled()) muteFloatTask(taskId, target)
@@ -389,7 +449,7 @@ internal object FloatWindowEdgeHangHook {
                 HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
                     override fun intercept(chain: XposedInterface.Chain): Any? {
                         val task = chain.thisObject
-                        if (task != null && hungIds.isNotEmpty()) {
+                        if (task != null && hungCount > 0) {
                             val taskId = Reflect.getField(task, "mTaskId") as? Int
                             if (taskId != null && hungIds.contains(taskId)) releaseHungTask(task)
                         }
@@ -410,11 +470,11 @@ internal object FloatWindowEdgeHangHook {
             HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     val r = chain.proceed()
-                    if (hungIds.isEmpty()) return r
+                    if (hungCount == 0) return r
                     // args = (keyguardChanged, keyguardShowing, displayId)：只处理解锁
-                    if (chain.args.getOrNull(0) != true) return r
-                    if (chain.args.getOrNull(1) == true) return r
-                    if (chain.args.getOrNull(2) != 0) return r
+                    if (chain.getArg(0) != true) return r
+                    if (chain.getArg(1) == true) return r
+                    if (chain.getArg(2) != 0) return r
                     mainHandler.postDelayed({ refocusBehindHungTasks("unlock") }, 500L)
                     mainHandler.postDelayed({ refocusBehindHungTasks("unlock-recheck") }, 1500L)
                     return r
@@ -430,8 +490,8 @@ internal object FloatWindowEdgeHangHook {
         runCatching {
             HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
-                    if (hungIds.isEmpty() || !enabled()) return chain.proceed()
-                    val ar = chain.args.getOrNull(0) ?: return chain.proceed()
+                    if (hungCount == 0 || !enabled()) return chain.proceed()
+                    val ar = chain.getArg(0) ?: return chain.proceed()
                     return runCatching {
                         val task = Reflect.callByName(ar, "getTask") ?: return@runCatching chain.proceed()
                         val id = Reflect.getField(task, "mTaskId") as? Int ?: return@runCatching chain.proceed()
@@ -453,7 +513,8 @@ internal object FloatWindowEdgeHangHook {
     // ============================================================ 焦点 / 释放
 
     private fun isActiveHungTask(task: Any?): Boolean {
-        if (task == null || hungIds.isEmpty() || !enabled()) return false
+        // 先判无锁计数与开关：两者任一为假就零反射返回（本函数在输入分发热路径上）
+        if (task == null || hungCount == 0 || !enabled()) return false
         val id = (Reflect.getField(task, "mTaskId") as? Int) ?: return false
         val ref = hungTasks[id] ?: return false
         return hungIds.contains(id) && ref.get() === task && isTaskInFloatingList(id)
@@ -462,7 +523,7 @@ internal object FloatWindowEdgeHangHook {
     private fun releaseHungTask(task: Any?) {
         if (task == null) return
         val id = (Reflect.getField(task, "mTaskId") as? Int) ?: return
-        val wasHung = hungIds.remove(id)
+        val wasHung = unmarkHung(id)
         hungTasks.remove(id)
         hiddenLogged.remove(id)
         releaseMuteAsync(id)
@@ -483,12 +544,12 @@ internal object FloatWindowEdgeHangHook {
     }
 
     private fun refocusBehindHungTasks(reason: String) {
-        if (hungIds.isEmpty()) return
+        if (hungCount == 0) return
         val snapshot = synchronized(hungIds) { ArrayList(hungIds) }
         for (id in snapshot) {
             val task = hungTasks[id]?.get()
             if (task == null) {
-                hungIds.remove(id)
+                unmarkHung(id)
                 hungTasks.remove(id)
                 releaseMuteAsync(id)
                 continue
@@ -662,7 +723,7 @@ internal object FloatWindowEdgeHangHook {
                     hooked += hookSafely(m, "onBindViewHolder") { chain ->
                         val r = chain.proceed()
                         if (whiteBarEnabled()) runCatching {
-                            val iv = Reflect.getField(chain.args.getOrNull(0), "mImageView")
+                            val iv = Reflect.getField(chain.getArg(0), "mImageView")
                             if (iv is View) iv.visibility = View.GONE
                         }
                         r
@@ -912,7 +973,23 @@ internal object FloatWindowEdgeHangHook {
 
     // ------------------------------------------------------------ 取值
 
-    private fun enabled(): Boolean = HookEnv.settingBoolean(FloatWindowConfig.KEY_EDGE_HANG, false)
+    /**
+     * 贴边挂机总开关（带 TTL）。
+     *
+     * [enabled] 在 `canReceiveKeys` / `prepareSurfaces` 这些热路径上被调用，
+     * 原实现每次都读一次 remote prefs；开关变化后最多 1s 生效，对这一级交互完全够用。
+     */
+    @Volatile private var enabledCache = false
+    @Volatile private var enabledAt = 0L
+
+    private fun enabled(): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (enabledAt != 0L && now - enabledAt < ENABLED_TTL_MS) return enabledCache
+        val v = HookEnv.settingBoolean(FloatWindowConfig.KEY_EDGE_HANG, false)
+        enabledCache = v
+        enabledAt = now
+        return v
+    }
 
     private fun muteEnabled(): Boolean = HookEnv.settingBoolean(FloatWindowConfig.KEY_EDGE_HANG_MUTE, false)
 

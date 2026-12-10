@@ -118,7 +118,7 @@ internal object DirectServiceUnlockHook {
             if (hook(method) { chain ->
                     val c = config()
                     if (!c.enabled || !c.unlockApps) return@hook chain.proceed()
-                    val pkg = chain.args.getOrNull(0) as? String
+                    val pkg = chain.getArg(0) as? String
                     if (pkg == null) return@hook chain.proceed()
                     if (pkg in EXCLUDED && !c.allowSystemUi) return@hook chain.proceed()
                     true
@@ -143,7 +143,7 @@ internal object DirectServiceUnlockHook {
                 if (hook(method) { chain ->
                         val c = config()
                         if (!c.enabled || !c.unlockApps) return@hook chain.proceed()
-                        val pkg = chain.args.getOrNull(0) as? String
+                        val pkg = chain.getArg(0) as? String
                         if (pkg == null) return@hook chain.proceed()
                         if (pkg in EXCLUDED && !c.allowSystemUi) return@hook chain.proceed()
                         false

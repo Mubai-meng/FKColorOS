@@ -55,6 +55,9 @@ internal object WeatherNoBrowserHook {
 
     private const val TAG = "WeatherNoBrowser"
 
+    /** 开关读取结果的复用窗口（ms） */
+    private const val SWITCH_TTL_MS = 1_000L
+
     /** 应用内 WebView Activity（逆向实证：`com/oplus/weather/plugin/webview/WeatherWebActivity`） */
     private const val CLS_WEATHER_WEB = "com.oplus.weather.plugin.webview.WeatherWebActivity"
 
@@ -148,8 +151,9 @@ internal object WeatherNoBrowserHook {
     private fun shouldRedirect(intent: Intent): Boolean {
         val action = intent.action
         if (action != ACTION_VIEW && action != ACTION_DETAIL_PAGE) return false
-        val scheme = intent.data?.scheme?.lowercase() ?: return false
-        if (scheme != "http" && scheme != "https") return false
+        // 不用 lowercase()：那会新分配一个字符串；scheme 就两个候选，直接忽略大小写比。
+        val scheme = intent.data?.scheme ?: return false
+        if (!scheme.equals("http", true) && !scheme.equals("https", true)) return false
         val pkg = intent.`package`
         if (pkg != null && pkg !in BROWSER_PACKAGES) return false
         if (pkg == null && intent.component != null) return false
@@ -205,7 +209,21 @@ internal object WeatherNoBrowserHook {
     // ------------------------------------------------------------------ 配置
 
     /** 开关快照（remote prefs 内存读，无 IO；每次 startActivity 读一次，点击级频率可忽略） */
-    private fun enabled(): Boolean = HookEnv.settingBoolean(WeatherNoBrowserConfig.KEY_ENABLED, false)
+    /** 总开关（带 TTL）：钩子挂在全部 6 个 startActivity 重载上 */
+    @Volatile
+    private var enabledCache = false
+
+    @Volatile
+    private var enabledAt = 0L
+
+    private fun enabled(): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (enabledAt != 0L && now - enabledAt < SWITCH_TTL_MS) return enabledCache
+        val v = HookEnv.settingBoolean(WeatherNoBrowserConfig.KEY_ENABLED, false)
+        enabledCache = v
+        enabledAt = now
+        return v
+    }
 }
 
 /**

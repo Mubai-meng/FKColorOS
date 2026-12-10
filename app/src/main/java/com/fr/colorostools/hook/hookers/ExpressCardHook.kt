@@ -188,7 +188,17 @@ internal object ExpressCardHook {
      * （桌面 `IntegrationRemoteAnimManager` 走的就是 2 参版本，v1.4.0 实测必崩）。
      */
     private fun hookActivityStarts() {
-        for (className in listOf(ContextWrapper::class.java.name, Activity::class.java.name)) {
+        // 只挂一层即可：`Activity` 重写了 `ContextWrapper` 的同名方法，而实际启动点
+        // 全部经由 `Activity`（系统内部跳转也一样）。
+        // 桌面 / 小布进程里再挂一层 `ContextWrapper` 只会让每次启动多付一次拦截体
+        // （上一个版本两个都挂，每次启动被拦两遍）。平台进程内仍保留两层：
+        // hapjs 运行时确实有用非 Activity 的 Context 发起跳转的路径。
+        val targets = if (HookEnv.currentPkg == PLATFORM) {
+            listOf(ContextWrapper::class.java.name, Activity::class.java.name)
+        } else {
+            listOf(Activity::class.java.name)
+        }
+        for (className in targets) {
             installMethods(className, { method ->
                 method.name in setOf("startActivity", "startActivityForResult") &&
                     method.returnType == Void.TYPE &&
@@ -196,7 +206,7 @@ internal object ExpressCardHook {
                     method.parameterTypes.firstOrNull() == Intent::class.java
             }) { chain ->
                 if (!enabled()) return@installMethods chain.proceed()
-                val intent = chain.args.firstOrNull() as? Intent ?: return@installMethods chain.proceed()
+                val intent = chain.getArg(0) as? Intent ?: return@installMethods chain.proceed()
                 val replacement = rewrite(intent) ?: return@installMethods chain.proceed()
                 chain.proceedReplacingFirst(replacement)
             }
@@ -209,8 +219,12 @@ internal object ExpressCardHook {
      * @return 改写后的 Intent；null = 不改写，调用方原样放行
      */
     private fun rewrite(intent: Intent): Intent? = runCatching {
-        val destination = redirect(intent.action, intent.dataString, stringExtras(intent))
-            ?: return null
+        // extras 惰性求值：`stringExtras` 要遍历全部 extra 并逐个 get + toMap，
+        // 而桌面进程里本钩子挂在 `startActivity*` 上（每次启动 App 都进），
+        // 绝大多数 Intent 根本不含快递字段。改成只在 redirect 真正需要时才扫。
+        var extras: Map<String, String>? = null
+        fun extrasNow(): Map<String, String> = extras ?: stringExtras(intent).also { extras = it }
+        val destination = redirect(intent.action, intent.dataString, ::extrasNow) ?: return null
         val current = HookEnv.currentPkg
         if (current == PLATFORM) {
             // 平台进程内：保留原 Intent 形状（action / extras / flags），只换 data 并钉住包名，
@@ -243,7 +257,7 @@ internal object ExpressCardHook {
             val incoming = if (chain.executable.name == "onCreate") {
                 activity.intent
             } else {
-                chain.args.firstOrNull() as? Intent
+                chain.getArg(0) as? Intent
             }
             val intent = incoming?.let { rewrite(it) ?: it }
             // 无论是否改写都要吃一次会话：原生快递页也可能是直达的
@@ -275,7 +289,7 @@ internal object ExpressCardHook {
                     val intent = if (chain.executable.name == "onCreate") {
                         activity?.intent
                     } else {
-                        chain.args.firstOrNull() as? Intent
+                        chain.getArg(0) as? Intent
                     }
                     query.receive(intent?.dataString, SystemClock.uptimeMillis())
                 }
@@ -368,7 +382,7 @@ internal object ExpressCardHook {
                     method.parameterCount == 1
             }) { chain ->
                 if (!enabled()) return@installMethods chain.proceed()
-                val request = chain.args.firstOrNull() ?: return@installMethods chain.proceed()
+                val request = chain.getArg(0) ?: return@installMethods chain.proceed()
                 val fields = requestFields.mapNotNull { name ->
                     (runCatching { Reflect.getField(request, name) }.getOrNull() as? String)
                         ?.let { name to it }
@@ -496,7 +510,7 @@ internal object ExpressCardHook {
      * - **平台宿主**：只认 `VIEW` + `hap://app/...` 且能解析出单号的深链 ——
      *   没有单号的普通 hap 跳转保持原生（那些是正常的快应用间跳转）。
      */
-    private fun redirect(action: String?, data: String?, extras: Map<String, String>): String? {
+    private fun redirect(action: String?, data: String?, extrasNow: () -> Map<String, String>): String? {
         val current = HookEnv.currentPkg ?: return null
         if (current !in packages) return null
         val uri = uri(data)
@@ -504,11 +518,15 @@ internal object ExpressCardHook {
         if (uri != null && isExpressUri(uri)) return null
 
         if (current != PLATFORM) {
+            // 桌面 / 小布：绝大多数点位根本不以快递为目标 —— 先用 URI 里自带的参数判一次，
+            // 取不到才去扫 Intent 的 extras（那一步是遍历全部 extra，成本高一个量级）。
+            val parameters = uri?.let(::queryParams).orEmpty()
+            findTracking(parameters)?.let { return destination(it) }
+            val extras = extrasNow()
             val fromExpress = callerKeys.any { extras[it] == EXPRESS } ||
                 extras["EXTRA_FROM"]?.contains(EXPRESS) == true
             if (!fromExpress) return null
-            val parameters = uri?.let(::queryParams).orEmpty()
-            return destination(findTracking(parameters) ?: findTracking(extras))
+            return destination(findTracking(extras))
         }
 
         if (action != Intent.ACTION_VIEW || uri == null) return null

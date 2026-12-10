@@ -569,10 +569,25 @@ object FluidCloudSeedlingHook {
         }
     }
 
+    /**
+     * 正则命中判定。
+     *
+     * `Pattern.compile` 是微秒级开销，原实现对**每条未命中的规则**都重新编译一次；
+     * 命中判定在每次识别事件里要对多条规则跑，所以按正则字符串缓存已编译的 `Pattern`。
+     * 规则集本身有版本（`customRules()` 的 3s 快照），但同一串正则的编译结果恒等价，
+     * 无需随版本清理；键数量上限就是用户配置的规则条数，很小。
+     */
+    private val patternCache = java.util.concurrent.ConcurrentHashMap<String, Pattern>()
+
     private fun regexHit(rule: SeedlingRule, content: String?): Boolean {
         if (rule.matchRegex.isBlank() || content.isNullOrBlank()) return false
-        return runCatching { Pattern.compile(rule.matchRegex).matcher(content).find() }
-            .getOrDefault(false)
+        return runCatching {
+            val p = patternCache[rule.matchRegex]
+                ?: runCatching { Pattern.compile(rule.matchRegex) }.getOrNull()?.also {
+                    patternCache[rule.matchRegex] = it
+                }
+            p?.matcher(content)?.find() ?: false
+        }.getOrDefault(false)
     }
 
     private fun extractUrl(text: String?): String? {

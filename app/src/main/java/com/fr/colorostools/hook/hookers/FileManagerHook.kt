@@ -244,7 +244,7 @@ internal object FileManagerHook {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     if (!hideSecureTip()) return chain.proceed()
                     // 只在文件管理自己的进程里生效（防御：同签名方法被别处复用时不误伤）
-                    val ctx = chain.args.firstOrNull() as? Context
+                    val ctx = chain.getArg(0) as? Context
                     if (ctx != null && ctx.packageName != HookEnv.PKG_FILE_MANAGER) return chain.proceed()
                     // 原生 false 分支 = 移除卡片 + 重置 top inset，是宿主自带的关闭路径
                     return false
@@ -480,6 +480,9 @@ internal object FilePickerHook {
     /** 「使用原生文件选择器」开关 */
     const val KEY_USE_NATIVE = "file_manager_use_native_picker"
 
+    /** 两个选择器开关的读取结果复用窗口（ms） */
+    private const val PICKER_SWITCH_TTL_MS = 1_000L
+
     /** MT 管理器包名（唯一的改写目标，不做成可选包，避免用户选到不可用的 App） */
     const val MT_PACKAGE = "bin.mt.plus"
 
@@ -557,9 +560,9 @@ internal object FilePickerHook {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     val result = chain.proceed()
                     if (!useNative()) return result
-                    val intent = chain.args.getOrNull(0) as? android.content.Intent ?: return result
+                    val intent = chain.getArg(0) as? android.content.Intent ?: return result
                     @Suppress("UNCHECKED_CAST")
-                    val query = chain.args.getOrNull(1) as? List<*> ?: return result
+                    val query = chain.getArg(1) as? List<*> ?: return result
                     val selected = (result as? android.content.pm.ResolveInfo)?.activityInfo ?: return result
                     // 只撤销「ColorOS 文件管理器 picker」这一种改写
                     if (selected.packageName != FILE_MANAGER_PACKAGE ||
@@ -666,7 +669,7 @@ internal object FilePickerHook {
                     override fun intercept(chain: XposedInterface.Chain): Any? {
                         runCatching {
                             val request = chain.thisObject ?: return@runCatching
-                            val supervisor = chain.args.firstOrNull() ?: return@runCatching
+                            val supervisor = chain.getArg(0) ?: return@runCatching
                             redirect(request, fields) { Reflect.getField(supervisor, "mService") }
                         }
                         return chain.proceed()
@@ -690,9 +693,12 @@ internal object FilePickerHook {
         fields: RequestFields,
         service: () -> Any?,
     ) {
-        val selected = if (useMt()) MT_PACKAGE else return
+        // 顺序很重要：本函数在全系统的 `ActivityStarter#execute` 上被调用（每次 Activity 启动），
+        // 而下属两个开关只有「文件类 Intent」才需要 —— 先取 Intent 做廉价判定，
+        // 命中才读 prefs。原实现是最先 `useMt()`，导致每次启动都白读一次。
         val original = fields.intent.get(request) as? android.content.Intent ?: return
         if (!mayRoute(original)) return
+        val selected = if (useMt()) MT_PACKAGE else return
         runCatching {
             val owner = service() ?: return
             val context = Reflect.getField(owner, "mContext") as? Context ?: return
@@ -885,9 +891,36 @@ internal object FilePickerHook {
         info.enabled && info.exported && info.applicationInfo?.enabled == true &&
             info.permission.isNullOrEmpty()
 
-    private fun useMt(): Boolean = HookEnv.settingBoolean(KEY_USE_MT, false)
+    /**
+     * 两个文件选择开关（带 TTL）。
+     *
+     * `useMt()` 的调用点在 `ActivityStarter#execute` 拦截体里 —— 那是每次
+     * Activity 启动都走的路径，即使现在已把 Intent 判定提到前面，带类型约束的
+     * 文件类 Intent 仍不少，加 TTL 后热路径就只剩 volatile 读。
+     */
+    @Volatile private var useMtCache = false
+    @Volatile private var useMtAt = 0L
 
-    private fun useNative(): Boolean = HookEnv.settingBoolean(KEY_USE_NATIVE, false)
+    private fun useMt(): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (useMtAt != 0L && now - useMtAt < PICKER_SWITCH_TTL_MS) return useMtCache
+        val v = HookEnv.settingBoolean(KEY_USE_MT, false)
+        useMtCache = v
+        useMtAt = now
+        return v
+    }
+
+    @Volatile private var useNativeCache = false
+    @Volatile private var useNativeAt = 0L
+
+    private fun useNative(): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (useNativeAt != 0L && now - useNativeAt < PICKER_SWITCH_TTL_MS) return useNativeCache
+        val v = HookEnv.settingBoolean(KEY_USE_NATIVE, false)
+        useNativeCache = v
+        useNativeAt = now
+        return v
+    }
 
     /**
      * `ActivityStarter$Request` 的字段访问器。

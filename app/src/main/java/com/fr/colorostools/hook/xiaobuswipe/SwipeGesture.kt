@@ -53,6 +53,23 @@ internal object SwipeGesture {
      */
     private const val NO_LABEL_MARK = Long.MIN_VALUE
 
+    /**
+     * 标签绘制是否可能发生（`onDraw` 钩子的零分配前置判断）。
+     *
+     * 绘制钩子挂在键盘视图的 `onDraw` 上，每帧都会进拦截体。这份快照由
+     * [SwipeConfig] 在配置重建时写入，热路径只读一个 volatile 字段。
+     * 取不到配置（尚未初始化）时值 true，宁可多走一次也不漏画。
+     */
+    @Volatile
+    private var labelsActiveCache = true
+
+    fun labelsActive(): Boolean = labelsActiveCache
+
+    /** 由 [SwipeConfig] 每次重建快照后回调，把「是否需要画标签」提前算好 */
+    fun onConfigRefreshed(enabled: Boolean, showLabels: Boolean, hasAnyBinding: Boolean) {
+        labelsActiveCache = enabled && showLabels && hasAnyBinding
+    }
+
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     /**
@@ -257,8 +274,8 @@ internal object SwipeGesture {
         val pointerCount = event.pointerCount
 
         // 手写键盘：不参与滑动（笔迹会与手势冲突），顺手把气泡收掉
-        val state = runtimeState(view)
-        if (state.handwriting) {
+        runtimeState(view)
+        if (stateHandwriting) {
             if (actionMasked == MotionEvent.ACTION_DOWN || actionMasked == MotionEvent.ACTION_UP) {
                 hideHint(0)
             }
@@ -281,7 +298,7 @@ internal object SwipeGesture {
         }
 
         if (actionMasked == MotionEvent.ACTION_DOWN) {
-            return onDown(chain, view, event, state, config)
+            return onDown(chain, view, event, config)
         }
 
         if (!tracker.matches(view)) return null
@@ -315,7 +332,6 @@ internal object SwipeGesture {
         chain: io.github.libxposed.api.XposedInterface.Chain,
         view: View,
         event: MotionEvent,
-        state: KeyboardState,
         config: SwipeConfig,
     ): Boolean? {
         keyboardViewRef = WeakReference(view)
@@ -326,7 +342,7 @@ internal object SwipeGesture {
         // 先下发：宿主需要这次 DOWN 来绘制按压态与启动长按计时
         val passed = proceeded(chain)
 
-        val hit = KeyGeometry.hitAt(view, event.x, event.y, state.t9)
+        val hit = KeyGeometry.hitAt(view, event.x, event.y, stateT9)
         if (hit == null || !config.hasAnyBinding(hit.key)) {
             tracker.clear()
             return passed
@@ -543,18 +559,31 @@ internal object SwipeGesture {
     // ================================================================ 键盘状态
 
     /** 键盘运行态（九宫格 / 手写），按视图缓存 */
-    private class KeyboardState(val t9: Boolean, val handwriting: Boolean)
-
-    private fun runtimeState(view: View): KeyboardState {
+    private fun runtimeState(view: View) {
         val cached = cachedViewRef.get()
-        if (cached === view) return KeyboardState(cachedT9, cachedHandwriting)
+        if (cached === view) {
+            stateT9 = cachedT9
+            stateHandwriting = cachedHandwriting
+            return
+        }
         val handwriting = KeyGeometry.isHandwriting(view)
         val t9 = if (handwriting) false else KeyGeometry.isT9(view)
         cachedViewRef = WeakReference(view)
         cachedT9 = t9
         cachedHandwriting = handwriting
-        return KeyboardState(t9, handwriting)
+        stateT9 = t9
+        stateHandwriting = handwriting
     }
+
+    /**
+     * 当前键盘形态（t9 / 手写）。
+     *
+     * 原先每次返回一个新 `KeyboardState` 对象，而调用方（`onTouch` 与每帧 `onDraw`）
+     * 只是读两个布尔值 —— 每帧/每事件一个对象是纯 GC 压力。改成写字段、
+     * 读侧直接取两个字段，热路径零分配。
+     */
+    private var stateT9 = false
+    private var stateHandwriting = false
 
     // ================================================================ 按键标签绘制
 
@@ -569,11 +598,11 @@ internal object SwipeGesture {
         val config = SwipeConfig.load()
         if (!config.enabled || !config.showLabels || !config.hasAnyBinding) return
         if (ImeRuntime.editorPassword) return
-        val state = runtimeState(view)
-        if (state.handwriting) return
+        runtimeState(view)
+        if (stateHandwriting) return
         if (view.width <= 0 || view.height <= 0) return
 
-        ensureLabelCache(view, state.t9)
+        ensureLabelCache(view, stateT9)
         if (labelKeys.isEmpty()) return
         // 文本预计算缓存：几何变了（上面 ensureLabelCache 刚重建 ⇒ 代数变）或配置变了
         // （进度版本号变）才重算。每帧重算会把「省下来的 String 拼接」原样加回去，是关键判断。
@@ -595,12 +624,18 @@ internal object SwipeGesture {
             drawLabel(canvas, text, hit, view)
             drawn++
         }
-        if (drawn > 0) {
-            logOnce("labels") {
-                "已绘制 $drawn 个按键标签（${view.width}x${view.height}，t9=${state.t9}）"
-            }
+        if (drawn > 0 && !labelsLogged) {
+            labelsLogged = true
+            LogUtils.i(
+                TAG, "labels",
+                "已绘制 $drawn 个按键标签（${view.width}x${view.height}，t9=$stateT9）",
+            )
         }
     }
+
+    /** 「标签已开始绘制」只记一次。原来用 [logOnce] 的 ConcurrentHashMap.add，首帧后每帧仍付一次 CHM 操作。 */
+    @Volatile
+    private var labelsLogged = false
 
     /**
      * 一次性算出每个键最终要画的文字（含方向箭头前缀）。
@@ -682,8 +717,10 @@ internal object SwipeGesture {
         }
         labelPaint.textSize = base * scale
         val x = hit.centerX
+        // `descent()` 返回 float，不分配；`fontMetrics.descent` 每次取都在 new 一个 FontMetrics，
+        // 而这里是每帧每键 —— 26 键 × 60fps 曾达每秒千余次分配。
         val y = hit.bottom - maxOf(dp(view, 1).toFloat(), (hit.bottom - hit.top) * 0.045f) -
-            labelPaint.fontMetrics.descent
+            labelPaint.descent()
         canvas.drawText(text, x, y, labelPaint)
         labelPaint.textSize = base
     }

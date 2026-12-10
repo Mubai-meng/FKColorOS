@@ -432,7 +432,7 @@ internal object FakeScreenHook {
                     m.isAccessible = true
                     HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
                         override fun intercept(chain: XposedInterface.Chain): Any? {
-                            val state = runCatching { chain.args[0] as? Int }.getOrNull()
+                            val state = runCatching { chain.getArg(0) as? Int }.getOrNull()
                             val r = chain.proceed()
                             if (state != null && state != DISPLAY_STATE_OFF) {
                                 runCatching { onSystemTookOverScreen(state) }

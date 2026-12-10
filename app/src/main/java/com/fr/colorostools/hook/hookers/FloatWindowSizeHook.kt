@@ -58,6 +58,9 @@ internal object FloatWindowSizeHook {
 
     private const val TAG = "FloatWindowSize"
 
+    /** 开关读取结果的复用窗口（ms） */
+    private const val SWITCH_TTL_MS = 1_000L
+
     private const val CLS_FTC = "com.android.server.wm.FlexibleTaskController"
     private const val CLS_ZOOM_DISPLAY = "com.android.server.wm.OplusZoomDisplay"
     private const val CLS_LAYOUT_POLICY = "com.android.server.wm.OplusFlexibleTaskLayoutPolicy"
@@ -122,7 +125,7 @@ internal object FloatWindowSizeHook {
                     if (info == null) return info
                     if (!landscapeEnabled()) return info
                     // args[4] = isLandscapeOrientation：只对横屏应用介入
-                    if (chain.args.getOrNull(4) != true) return info
+                    if (chain.getArg(4) != true) return info
                     runCatching {
                         val ratio = landscapeRatio(chain.thisObject, zoom) ?: return@runCatching
                         val display = Reflect.callStatic(zoom, "getInstance") ?: return@runCatching
@@ -286,10 +289,10 @@ internal object FloatWindowSizeHook {
             runCatching {
                 HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
                     override fun intercept(chain: XposedInterface.Chain): Any? {
-                        if (!sizeEnabled()) {
-                            savedMargin.remove()
-                            return chain.proceed()
-                        }
+                        // 关闭态直接放行：**不能**在这里调 savedMargin.remove()，
+                        // 那是每次布局都付一次 ThreadLocalMap 清理，纯浪费。
+                        // 开启路径的 finally 里本来就会 remove，不会泄漏。
+                        if (!sizeEnabled()) return chain.proceed()
                         savedMargin.set(overrideSecurityMargin(chain.thisObject))
                         try {
                             return chain.proceed()
@@ -372,11 +375,40 @@ internal object FloatWindowSizeHook {
 
     // ------------------------------------------------------------ 取值
 
-    private fun landscapeEnabled(): Boolean =
-        HookEnv.settingBoolean(FloatWindowConfig.KEY_LANDSCAPE_KEEP_RATIO, false)
+    /**
+     * 两个尺寸优化开关（带 TTL）。
+     *
+     * 调用点都在小窗尺寸计算 / 拖动缩放布局上（每帧级），每次读 remote prefs 没有必要。
+     */
+    @Volatile
+    private var sizeEnabledCache = false
 
-    private fun sizeEnabled(): Boolean =
-        HookEnv.settingBoolean(FloatWindowConfig.KEY_EDGE_SIZE_OPTIMIZE, false)
+    @Volatile
+    private var sizeEnabledAt = 0L
+
+    @Volatile
+    private var landscapeEnabledCache = false
+
+    @Volatile
+    private var landscapeEnabledAt = 0L
+
+    private fun landscapeEnabled(): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (landscapeEnabledAt != 0L && now - landscapeEnabledAt < SWITCH_TTL_MS) return landscapeEnabledCache
+        val v = HookEnv.settingBoolean(FloatWindowConfig.KEY_LANDSCAPE_KEEP_RATIO, false)
+        landscapeEnabledCache = v
+        landscapeEnabledAt = now
+        return v
+    }
+
+    private fun sizeEnabled(): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (sizeEnabledAt != 0L && now - sizeEnabledAt < SWITCH_TTL_MS) return sizeEnabledCache
+        val v = HookEnv.settingBoolean(FloatWindowConfig.KEY_EDGE_SIZE_OPTIMIZE, false)
+        sizeEnabledCache = v
+        sizeEnabledAt = now
+        return v
+    }
 
     private fun sideMarginPx(): Int {
         val density = Resources.getSystem().displayMetrics.density

@@ -76,7 +76,7 @@ internal object FloatWindowCountHook {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     if (!enabled()) return chain.proceed()
                     // 只改小窗场景，其它 scenario（分屏/全景）保持原生判定
-                    val scenario = chain.args.getOrNull(0) as? Int ?: return chain.proceed()
+                    val scenario = chain.getArg(0) as? Int ?: return chain.proceed()
                     if (scenario != SCENARIO_FLEXIBLE) return chain.proceed()
                     return configCount()
                 }
@@ -152,9 +152,9 @@ internal object FloatWindowCountHook {
      */
     private fun cascade(chain: XposedInterface.Chain) {
         val owner = chain.thisObject ?: return
-        val bounds = chain.args.getOrNull(0) as? Rect ?: return
-        val existing = chain.args.getOrNull(1) as? List<*> ?: return
-        val scale = chain.args.getOrNull(3) as? Float ?: return
+        val bounds = chain.getArg(0) as? Rect ?: return
+        val existing = chain.getArg(1) as? List<*> ?: return
+        val scale = chain.getArg(3) as? Float ?: return
         if (bounds.isEmpty || existing.isEmpty()) return
         if (!scale.isFinite() || scale <= 0f) return
 
@@ -216,10 +216,33 @@ internal object FloatWindowCountHook {
 
     // ------------------------------------------------------------ 取值
 
-    private fun enabled(): Boolean =
-        HookEnv.settingBoolean(FloatWindowConfig.KEY_COUNT_ENABLED, false)
+    /** 开关/数值快照的复用窗口（ms） */
+    private const val TTL_MS = 1_000L
 
-    private fun configCount(): Int = HookEnv
-        .settingInt(FloatWindowConfig.KEY_COUNT, FloatWindowConfig.COUNT_DEFAULT)
-        .coerceIn(FloatWindowConfig.COUNT_MIN, FloatWindowConfig.COUNT_MAX)
+    /** 开关 + 数量的一次快照（带 TTL）：两个钩子都在小窗布局热路径上 */
+    private class CountSnapshot(val enabled: Boolean, val count: Int)
+
+    @Volatile
+    private var countSnap: CountSnapshot? = null
+
+    @Volatile
+    private var countSnapAt = 0L
+
+    private fun snapshot(): CountSnapshot {
+        val now = android.os.SystemClock.uptimeMillis()
+        countSnap?.let { if (now - countSnapAt < TTL_MS) return it }
+        val v = CountSnapshot(
+            enabled = HookEnv.settingBoolean(FloatWindowConfig.KEY_COUNT_ENABLED, false),
+            count = HookEnv
+                .settingInt(FloatWindowConfig.KEY_COUNT, FloatWindowConfig.COUNT_DEFAULT)
+                .coerceIn(FloatWindowConfig.COUNT_MIN, FloatWindowConfig.COUNT_MAX),
+        )
+        countSnap = v
+        countSnapAt = now
+        return v
+    }
+
+    private fun enabled(): Boolean = snapshot().enabled
+
+    private fun configCount(): Int = snapshot().count
 }

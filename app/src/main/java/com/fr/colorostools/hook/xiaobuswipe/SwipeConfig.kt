@@ -236,10 +236,33 @@ internal class SwipeConfig private constructor(
          */
         fun load(): SwipeConfig {
             val e = cached
-            if (e != null && android.os.SystemClock.uptimeMillis() - e.at < CACHE_TTL_MS) {
+            if (e != null) {
+                if (android.os.SystemClock.uptimeMillis() - e.at < CACHE_TTL_MS) return e.config
+                // 已过期：**先返回旧快照，重建放到后台**。
+                // build() 是 600+ 次 prefs 读 + 字符串拼接 + 4 个 HashMap，而本方法会被
+                // 每帧 onDraw 调到 —— 在绘制线程同步跑完整重建会直接造成掉帧，
+                // 且会与触摸线程争 reload() 的 @Synchronized 锁。
+                requestReload()
                 return e.config
             }
+            // 无快照（首次）：只能同步建一次
             return reload()
+        }
+
+        /** 重建掉到主线程（不占绘制线程），已有待执行任务时不重复排队 */
+        @Volatile
+        private var reloadPending = false
+
+        /** 主线程 Handler（复用一个，不每次 new） */
+        private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+
+        private fun requestReload() {
+            if (reloadPending) return
+            reloadPending = true
+            mainHandler.post {
+                reloadPending = false
+                runCatching { reload() }
+            }
         }
 
         /**
@@ -255,6 +278,8 @@ internal class SwipeConfig private constructor(
             if (e != null && android.os.SystemClock.uptimeMillis() - e.at < CACHE_TTL_MS) return e.config
             val built = build()
             cached = CacheEntry(built, android.os.SystemClock.uptimeMillis())
+            // 提前把「是否要画标签」算好：绘制钩子（每帧 onDraw）靠它做零分配早退
+            SwipeGesture.onConfigRefreshed(built.enabled, built.showLabels, built.hasAnyBinding)
             return built
         }
 

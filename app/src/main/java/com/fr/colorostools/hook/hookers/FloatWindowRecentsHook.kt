@@ -72,6 +72,9 @@ internal object FloatWindowRecentsHook {
 
     private const val TAG = "FloatWindowRecents"
 
+    /** 开关读取结果的复用窗口（ms）：过滤钩子挂在每次多任务查询上 */
+    private const val SWITCH_TTL_MS = 1_000L
+
     // ---------------------------------------------------------- launcher 侧
     /**
      * 多任务过滤类候选（混淆名随 OTA 漂移，按新到旧排列）：
@@ -149,7 +152,7 @@ internal object FloatWindowRecentsHook {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     if (!recentsHideEnabled()) return chain.proceed()
                     return runCatching {
-                        val group = chain.args.getOrNull(2) ?: return@runCatching chain.proceed()
+                        val group = chain.getArg(2) ?: return@runCatching chain.proceed()
                         // 成对卡片（分屏/混合）保持原生行为
                         if (second != null && second.invoke(group) != null) return@runCatching chain.proceed()
                         val task = first.invoke(group) ?: return@runCatching chain.proceed()
@@ -249,6 +252,16 @@ internal object FloatWindowRecentsHook {
     /** 已关闭、需要从多任务里隐藏的任务（`userId:taskId`） */
     private val closedKeys = HashSet<String>()
 
+    /**
+     * [closedKeys] 的无锁读副本。
+     *
+     * `remove` / `moveToFront` / `onActivityStateChanged` 这三个钩子挂在**每次 Activity
+     * 转场**都会走的路径上，而它们只需要知道「有没有记录要清」—— 用个 volatile int
+     * 就能在空闲态零开销早退，不必进锁。
+     */
+    @Volatile
+    private var closedCount = 0
+
     @Volatile
     private var lastEnabled = false
 
@@ -280,8 +293,8 @@ internal object FloatWindowRecentsHook {
         runCatching {
             HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
-                    val task = chain.args.getOrNull(0)
-                    val exitTo = chain.args.getOrNull(2) as? Int
+                    val task = chain.getArg(0)
+                    val exitTo = chain.getArg(2) as? Int
                     // 只处理「退到后台」这一路；全屏/分屏退出不算关闭
                     if (task != null && exitTo == EXIT_TO_BACK && closedEnabled() && isFloatingTask(task)) {
                         recordClosed(task)
@@ -318,7 +331,8 @@ internal object FloatWindowRecentsHook {
                     override fun intercept(chain: XposedInterface.Chain): Any? {
                         val r = chain.proceed()
                         if (!closedEnabled()) {
-                            clearAll()
+                            // 只在确实有记录时才去拿锁清（原来无条件 clearAll，等于每次查询抢一次锁）
+                            if (closedCount != 0) clearAll()
                             return r
                         }
                         taskNotificationController =
@@ -353,7 +367,7 @@ internal object FloatWindowRecentsHook {
     private fun hiddenKeysNow(recents: Any?): Set<String> {
         // 常态（没有已关闭记录）直接空集早退：getRecentTasks 在 system_server 是中高频
         // 出口（SystemUI / 桌面每次查多任务都走），别为空记录做 getRawTasks + HashSet 构建
-        synchronized(closedLock) { if (closedKeys.isEmpty()) return emptySet() }
+        if (closedCount == 0) return emptySet()
         val raw = runCatching {
             (Reflect.callByName(recents, "getRawTasks") as? Collection<*>)
                 ?.mapNotNull { keyOf(it) }
@@ -361,6 +375,7 @@ internal object FloatWindowRecentsHook {
         }.getOrNull() ?: return synchronized(closedLock) { HashSet(closedKeys) }
         return synchronized(closedLock) {
             closedKeys.retainAll(raw)
+            closedCount = closedKeys.size
             HashSet(closedKeys)
         }
     }
@@ -382,7 +397,9 @@ internal object FloatWindowRecentsHook {
             HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     val r = chain.proceed()
-                    chain.args.getOrNull(0)?.let { if (clearClosed(it)) LogUtils.d(TAG, "remove", "任务已移出多任务，清记录") }
+                    // 空闲态零开销：没有「已关闭的小窗」记录时不必反查任务键
+                    if (closedCount == 0) return r
+                    if (clearClosed(chain.getArg(0))) LogUtils.d(TAG, "remove", "任务已移出多任务，清记录")
                     return r
                 }
             })
@@ -397,14 +414,16 @@ internal object FloatWindowRecentsHook {
             targets.forEach { m ->
                 runCatching {
                     HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
-                        override fun intercept(chain: XposedInterface.Chain): Any? {
-                            val r = chain.proceed()
-                            // 有的重载把目标任务放在 args[1]，否则就是 thisObject
-                            val task = chain.args.getOrNull(1) ?: chain.thisObject
-                            if (task != null && clearClosed(task)) notifyTaskListUpdated()
-                            return r
-                        }
-                    })
+                    override fun intercept(chain: XposedInterface.Chain): Any? {
+                        val r = chain.proceed()
+                        if (closedCount == 0) return r
+                        // 有的重载把目标任务放在 args[1]，否则就是 thisObject。
+                        // ⚠️必须按参数个数取值：0/1 参重载上取索引 1 会越界（getArg 抛异常）。
+                        val task = if (chain.executable.parameterCount > 1) chain.getArg(1) else chain.thisObject
+                        if (task != null && clearClosed(task)) notifyTaskListUpdated()
+                        return r
+                    }
+                })
                 }
             }
             Reflect.findMethodByShape(taskCls, "onAppFocusChanged", listOf(Boolean::class.javaPrimitiveType), null)
@@ -413,7 +432,8 @@ internal object FloatWindowRecentsHook {
                         HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
                             override fun intercept(chain: XposedInterface.Chain): Any? {
                                 val r = chain.proceed()
-                                if (chain.args.getOrNull(0) == true && clearClosed(chain.thisObject)) {
+                                if (closedCount == 0) return r
+                                if (chain.getArg(0) == true && clearClosed(chain.thisObject)) {
                                     notifyTaskListUpdated()
                                 }
                                 return r
@@ -429,10 +449,11 @@ internal object FloatWindowRecentsHook {
                 HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
                     override fun intercept(chain: XposedInterface.Chain): Any? {
                         val r = chain.proceed()
-                        val state = chain.args.getOrNull(1)
+                        if (closedCount == 0) return r
+                        val state = chain.getArg(1)
                         val name = if (state is Enum<*>) state.name else state?.toString()
                         if (name == "RESUMED") {
-                            val task = chain.args.getOrNull(0)?.let { Reflect.callDeep(it, "getTask") }
+                            val task = Reflect.callDeep(chain.getArg(0), "getTask")
                             if (task != null && clearClosed(task)) notifyTaskListUpdated()
                         }
                         return r
@@ -449,9 +470,11 @@ internal object FloatWindowRecentsHook {
         synchronized(closedLock) {
             if (!closedEnabled()) {
                 closedKeys.clear()
+                closedCount = 0
                 return
             }
             closedKeys.add(key)
+            closedCount = closedKeys.size
         }
         LogUtils.d(TAG, "recordClosed", "记录已关闭小窗 $key")
         mainHandler.post { notifyTaskListUpdated() }
@@ -459,13 +482,20 @@ internal object FloatWindowRecentsHook {
 
     private fun clearClosed(task: Any): Boolean {
         val key = keyOf(task) ?: return false
-        return synchronized(closedLock) { closedKeys.remove(key) }
+        return synchronized(closedLock) {
+            val removed = closedKeys.remove(key)
+            if (removed) closedCount = closedKeys.size
+            removed
+        }
     }
 
     private fun clearAll() {
         val empty = synchronized(closedLock) {
-            if (closedKeys.isEmpty()) true else {
+            if (closedKeys.isEmpty()) {
+                true
+            } else {
                 closedKeys.clear()
+                closedCount = 0
                 false
             }
         }
@@ -485,15 +515,46 @@ internal object FloatWindowRecentsHook {
      * WM 侧的 `Task`（`mUserId` / `mTaskId`）、以及可能出现的 `ActivityManager.RecentTaskInfo`
      * 变体 —— 所以两组字段名都试。
      */
+    /**
+     * 取 `userId:taskId` 键。
+     *
+     * 字段句柄按类预解析：本函数会被 `remove` / `moveToFront` / `getRecentTasksImpl` 等
+     * 一带而过，原实现每次要调 2–4 次 `Reflect.getField`（每次分配一个 FieldKey + CHM 查表）。
+     */
+    @Volatile
+    private var keyFieldOwner: Class<*>? = null
+
+    @Volatile
+    private var keyFields: Pair<java.lang.reflect.Field?, java.lang.reflect.Field?>? = null
+
+    private fun keyFieldsOf(cls: Class<*>): Pair<java.lang.reflect.Field?, java.lang.reflect.Field?> {
+        keyFields?.let { if (keyFieldOwner === cls) return it }
+        synchronized(this) {
+            keyFields?.let { if (keyFieldOwner === cls) return it }
+            val user = (Reflect.findField(cls, "userId") ?: Reflect.findField(cls, "mUserId"))
+                ?.apply { runCatching { isAccessible = true } }
+            val task = (Reflect.findField(cls, "taskId") ?: Reflect.findField(cls, "mTaskId"))
+                ?.apply { runCatching { isAccessible = true } }
+            val pair = user to task
+            keyFieldOwner = cls
+            keyFields = pair
+            return pair
+        }
+    }
+
     private fun keyOf(obj: Any?): String? {
         if (obj == null) return null
-        val userId = (Reflect.getField(obj, "userId") as? Int)
-            ?: (Reflect.getField(obj, "mUserId") as? Int)
-            ?: return null
-        val taskId = (Reflect.getField(obj, "taskId") as? Int)
-            ?: (Reflect.getField(obj, "mTaskId") as? Int)
-            ?: return null
+        val (userField, taskField) = keyFieldsOf(obj.javaClass)
+        val userId = readInt(userField, obj) ?: return null
+        val taskId = readInt(taskField, obj) ?: return null
         return "$userId:$taskId"
+    }
+
+    /** 读 int 字段（容忍装箱类型：getInt 对 `Integer` 字段也能工作，但保底走 get） */
+    private fun readInt(f: java.lang.reflect.Field?, obj: Any): Int? {
+        if (f == null) return null
+        return runCatching { f.getInt(obj) }.getOrNull()
+            ?: runCatching { (f.get(obj) as? Number)?.toInt() }.getOrNull()
     }
 
     /**
@@ -517,13 +578,27 @@ internal object FloatWindowRecentsHook {
     private fun recentsHideEnabled(): Boolean =
         HookEnv.settingBoolean(FloatWindowConfig.KEY_RECENTS_HIDE_FREEFORM, false)
 
+    /** 开关（带 TTL）：`exitFlexibleTask` 与 `getRecentTasksImpl` 上都会被调用 */
+    @Volatile
+    private var closedEnabledCache = false
+
+    @Volatile
+    private var closedEnabledAt = 0L
+
     private fun closedEnabled(): Boolean {
-        val now = HookEnv.settingBoolean(FloatWindowConfig.KEY_RECENTS_HIDE_CLOSED_FREEFORM, false)
-        if (lastEnabled && !now) {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (closedEnabledAt != 0L && now - closedEnabledAt < SWITCH_TTL_MS) return closedEnabledCache
+        val v = HookEnv.settingBoolean(FloatWindowConfig.KEY_RECENTS_HIDE_CLOSED_FREEFORM, false)
+        if (lastEnabled && !v) {
             // 关闭时清空记录：再打开时不带旧账
-            synchronized(closedLock) { closedKeys.clear() }
+            synchronized(closedLock) {
+                closedKeys.clear()
+                closedCount = 0
+            }
         }
-        lastEnabled = now
-        return now
+        lastEnabled = v
+        closedEnabledCache = v
+        closedEnabledAt = now
+        return v
     }
 }

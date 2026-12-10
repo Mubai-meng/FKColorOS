@@ -152,9 +152,6 @@ internal object ScreenshotSecureHook {
     @Volatile
     private var enabledCache = false
 
-    /** 非原子计数器：只用于降低采样频率，多线程下最坏多读几次设置，无副作用 */
-    private var tick = 0
-
     // ------------------------------------------------------------ system_server
 
     fun installInSystemServer() {
@@ -176,7 +173,8 @@ internal object ScreenshotSecureHook {
                         val self = chain.thisObject
                         if (self != null) {
                             wms = self
-                            applyIfEnabled(self)
+                            // 仅在开关开启时才应用（关着就什么都不做，行为与原生一致）
+                            if (enabled()) applyIfEnabled(self)
                         }
                         return result
                     }
@@ -202,6 +200,9 @@ internal object ScreenshotSecureHook {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     val self = chain.thisObject
                     if (self != null && wms == null) wms = self
+                    // 稳态（已生效）时本分支每帧都被调：只用一次原子读就返回，
+                    // 不再付 `enabled()` 的计数器与 volatile 读。
+                    if (applied.get()) return true
                     if (enabled()) {
                         if (self != null) applyIfEnabled(self)
                         return true
@@ -223,7 +224,9 @@ internal object ScreenshotSecureHook {
 
     /** 开关开：字段置 true（只做一次）并刷新 Surface 状态 */
     private fun applyIfEnabled(instance: Any) {
-        if (!enabled() || applied.get()) return
+        // 开关由调用方判过（或本函数在安装期被调），这里不再读 prefs ——
+        // 原先多读一次会让 `enabled()` 的采样计数器被双倍消耗。
+        if (applied.get()) return
         if (!fieldBroken.get()) {
             if (Reflect.setField(instance, FIELD_DISABLE_SECURE, true)) {
                 refreshSecureSurface(instance)
@@ -291,7 +294,7 @@ internal object ScreenshotSecureHook {
             HookEnv.module.hook(method).intercept(object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     // 只在问 window_secure 时改判，其余键（含宿主自己的其它 JSON 读取）原样放行
-                    if (chain.args.getOrNull(0) == KEY_WINDOW_SECURE &&
+                    if (chain.getArg(0) == KEY_WINDOW_SECURE &&
                         HookEnv.settingBoolean(ScreenshotSecureConfig.KEY_ENABLED, false)
                     ) {
                         return false
@@ -312,9 +315,12 @@ internal object ScreenshotSecureHook {
 
     // ------------------------------------------------------------ 开关缓存
 
+    /** 采样计数器（原子）：本函数在每帧的 getter 上被调用，非原子自增会丢计数、导致采样更频繁 */
+    private val tick = java.util.concurrent.atomic.AtomicInteger(0)
+
     private fun enabled(): Boolean {
-        if (++tick >= SETTING_CHECK_INTERVAL) {
-            tick = 0
+        if (tick.incrementAndGet() >= SETTING_CHECK_INTERVAL) {
+            tick.set(0)
             enabledCache = HookEnv.settingBoolean(ScreenshotSecureConfig.KEY_ENABLED, false)
         }
         return enabledCache

@@ -469,7 +469,7 @@ internal object ForceEnableOplusKeyboardBlur {
                     HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
                         override fun intercept(chain: XposedInterface.Chain): Any? {
                             return runCatching {
-                                if (chain.args.getOrNull(1) == key) value else chain.proceed()
+                                if (chain.getArg(1) == key) value else chain.proceed()
                             }.getOrElse { chain.proceed() }
                         }
                     })
@@ -507,7 +507,7 @@ internal object ForceEnableOplusKeyboardBlur {
                 HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
                     override fun intercept(chain: XposedInterface.Chain): Any? {
                         return runCatching {
-                            val requested = chain.args.getOrNull(0) as? Int ?: return@runCatching chain.proceed()
+                            val requested = chain.getArg(0) as? Int ?: return@runCatching chain.proceed()
                             if (requested != lastLoggedRadius) {
                                 lastLoggedRadius = requested
                                 LogUtils.i(TAG, "blurRadius", "宿主请求半径 $requested")
