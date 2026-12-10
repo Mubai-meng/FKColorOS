@@ -659,14 +659,15 @@ internal object DesktopThemeIconHook {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     val result = chain.proceed()
                     if (enabled()) {
-                        val base = Reflect.callDeep(chain.thisObject, "getBase")
                         runCatching {
-                            applyHeaderIcon(base)
-                            // 折叠态：子行重排时 `onContentUpdated` 不一定再回调，
-                            // 但 `updateIconColor` 会（每次布局/颜色重算都走）。
-                            // 这里把整行所有 CachingIconView 一起补一遍，覆盖折叠/展开/锁屏。
-                            val row = base?.let { Reflect.getField(it, "mRow") }
-                            if (row != null) applyRowIcons(row)
+                            // 只做本通道的职责：把图重铺一遍并清滤镜。
+                            //
+                            // ⚠️ 这里曾经额外调 `applyRowIcons(row)` 想覆盖折叠态，但那是错的：
+                            // `updateIconColor` 挂在每次颜色重算的热路径上，而 `applyRowIcons`
+                            // 会做 `getPrivateLayout` + 遍历 4 个子视图 getter + 逐个 findViewById，
+                            // 开销远大于收益；且折叠态已由 `CachingIconView#setImageDrawable`
+                            // 通道兜住（那是所有行图标设图的最终出口）。
+                            applyHeaderIcon(Reflect.callDeep(chain.thisObject, "getBase"))
                         }.onFailure {
                             LogUtils.w(TAG, "header", "着色还原失败：${it.javaClass.simpleName}: ${it.message}")
                         }
@@ -674,7 +675,7 @@ internal object DesktopThemeIconHook {
                     return result
                 }
             })
-            installNote("已挂 $CLS_HEADER_WRAPPER_EX#updateIconColor（header 着色还原 + 折叠态补图）")
+            installNote("已挂 $CLS_HEADER_WRAPPER_EX#updateIconColor（header 着色还原）")
         }.onFailure {
             LogUtils.w(TAG, "install", "挂 updateIconColor 失败：${it.javaClass.simpleName}: ${it.message}")
             return ""
@@ -1109,24 +1110,53 @@ internal object DesktopThemeIconHook {
     }
 
     /**
-     * 从图标 View 反查它属于哪个通知包。
+     * `CachingIconView` → (包名, 当时看到的原始 drawable)。
+     *
+     * ## 为什么要连 drawable 一起存
+     *
+     * 通知行会被回收复用（列表滚动 / 分组折叠展）——同一个 `CachingIconView` 实例
+     * 可能先后绑定不同应用。只按 View 缓存包名会在复用时拿错包，把 A 应用的图标
+     * 铺到 B 应用的通知上。
+     *
+     * 存下第一次解析时看到的 drawable 身份，下次进来对比：一致才复用缓存，
+     * 不一致（被重新绑定过）就重走一次反射解析。`WeakHashMap` 保证 View 回收后自动清。
+     *
+     * 为什么值得缓存：`packageOfIconView` 要向上最多走 12 层、每层两次反射，
+     * 而 `setImageDrawable` 在通知刷新时调用频繁；稳态下直接命中缓存。
+     */
+    private class IconViewBinding(val pkg: String, val source: Drawable?)
+
+    private val iconViewPkgCache = java.util.WeakHashMap<View, IconViewBinding>()
+
+    /**
+     * 从图标 View 反查它属于哪个通知包（按「View + 当前 drawable」缓存）。
      *
      * `CachingIconView` 自己不持有包名，要沿视图树往上找到通知行，
      * 再读它的 `mNotification` / `mEntry`。找不到就返回 null（不换图）。
      */
-    private fun packageOfIconView(view: View): String? {
+    private fun packageOfIconView(view: ImageView): String? {
+        val source = runCatching { view.drawable }.getOrNull()
+        synchronized(iconViewPkgCache) {
+            val cached = iconViewPkgCache[view]
+            if (cached != null && cached.source === source) return cached.pkg
+        }
         var node: View? = view
         var depth = 0
         while (node != null && depth < 12) {
             val sbn = Reflect.getField(node, "mNotification") as? StatusBarNotification
-            if (sbn?.packageName != null) return sbn.packageName
+            if (sbn?.packageName != null) return cacheIconViewPkg(view, sbn.packageName, source)
             val entry = runCatching { Reflect.callDeep(node, "getEntry") }.getOrNull()
             val entrySbn = entry?.let { Reflect.callDeep(it, "getSbn") } as? StatusBarNotification
-            if (entrySbn?.packageName != null) return entrySbn.packageName
+            if (entrySbn?.packageName != null) return cacheIconViewPkg(view, entrySbn.packageName, source)
             node = (node.parent as? View)
             depth++
         }
         return null
+    }
+
+    private fun cacheIconViewPkg(view: View, pkg: String, source: Drawable?): String {
+        synchronized(iconViewPkgCache) { iconViewPkgCache[view] = IconViewBinding(pkg, source) }
+        return pkg
     }
 
     /**

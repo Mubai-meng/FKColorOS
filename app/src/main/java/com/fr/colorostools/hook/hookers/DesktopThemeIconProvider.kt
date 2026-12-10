@@ -72,8 +72,15 @@ internal object DesktopThemeIconProvider {
     /** 透明判定阈值：alpha 不超过它算「空白」，用于裁掉图标四周的自适应边距 */
     private const val ALPHA_THRESHOLD = 8
 
-    /** 位图缓存上限（KiB） */
-    private const val CACHE_KIB = 4 * 1024
+    /**
+     * 位图缓存上限（KiB）。
+     *
+     * 8 MiB 的依据：最常用的两种尺寸是 70px（状态栏）与 168px（通知行），
+     * ARGB_8888 分别约 19 KiB / 110 KiB；按「30 个常用包 × 2 尺寸」估算约 4 MiB，
+     * 留一倍余量。缓存值偏小会让 miss 变频繁，而每次 miss 要跑一遍
+     * `loadItemIcon` + 裁透明边 + 平滑圆角裁切（多次位图分配），比多存几 MB 贵得多。
+     */
+    private const val CACHE_KIB = 8 * 1024
 
     /** 配置快照复用窗口（ms） */
     private const val SNAPSHOT_TTL_MS = 300L
@@ -138,19 +145,20 @@ internal object DesktopThemeIconProvider {
     private const val DEFAULT_CORNER_DP = 30f
 
     /** 圆角配置缓存存活时间（ms）：用户拖动滑块后要能及时跟上 */
-    private const val CORNER_TTL_MS = 1_000L
+    /** 形状配置缓存存活时间（ms）：拖滑块后最迟 2s 生效，稳态下降低跨进程读取频率 */
+    private const val CORNER_TTL_MS = 2_000L
 
-    /** framework 层平滑圆角路径生成器（桌面 `v7c#c` 也是调它） */
+    /** 圆角诊断日志上限：只用来确认首次适配是否生效，不需要长期输出 */
+    private const val ROUNDED_DIAG_LIMIT = 8
+
+    /** `com.oplus.graphics.OplusPath`（framework 层平滑圆角路径生成器） */
     private const val CLS_OPLUS_PATH = "com.oplus.graphics.OplusPath"
 
     /** framework 层新版平滑圆角适配器 */
     private const val CLS_OPLUS_PATH_ADAPTER = "com.oplus.graphics.OplusPathAdapter"
 
-    @Volatile
-    private var cornerDpCache = -1f
-
-    @Volatile
-    private var cornerDpAt = 0L
+    /** 读不到配置时的兜底超椭圆曲率（与 ColorOS 默认值一致） */
+    private const val DEFAULT_SMOOTH_WEIGHT = 0.99f
 
     private val PAINT = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
@@ -268,6 +276,8 @@ internal object DesktopThemeIconProvider {
         itemInfoCache.evictAll()
         snapshotCache = null
         snapshotAt = 0L
+        shapeConfigCache = null
+        shapeConfigAt = 0L
     }
 
     private fun resolvedKey(pkg: String, userId: Int): String = "$pkg|$userId"
@@ -870,8 +880,9 @@ internal object DesktopThemeIconProvider {
         val ratio = (cornerRaw / ICON_BASE_SIZE).coerceIn(0f, 0.5f)
         val scaledCorner = width * ratio
         if (scaledCorner <= 0f) return this
+        val weight = shapeConfig(context).weight
         val result = runCatching {
-            val path = smoothRoundRectPath(width.toFloat(), height.toFloat(), scaledCorner)
+            val path = smoothRoundRectPath(width.toFloat(), height.toFloat(), scaledCorner, weight)
                 ?: return@runCatching null
             val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(out)
@@ -883,18 +894,22 @@ internal object DesktopThemeIconProvider {
             LogUtils.w(TAG, "rounded", "圆角裁切失败：${it.javaClass.simpleName}: ${it.message}")
             null
         }
-        diagRounded(
-            "${width}px corner=$cornerRaw→${scaledCorner}px(${(ratio * 100).toInt()}%) | " +
-                "smooth=${smoothPathOk()} | " + if (result != null) "裁切成功" else "未裁切",
-        )
+        // 诊断只在额度未用完时构造消息：smoothPathOk() 会真的跑一轮反射，
+        // 不能为了拼一句日志而每次裁切都白做（裁切本身已由位图缓存挡住）
+        if (roundedDiagCount.get() < ROUNDED_DIAG_LIMIT) {
+            diagRounded(
+                "${width}px corner=$cornerRaw→${scaledCorner}px(${(ratio * 100).toInt()}%) | " +
+                    "smooth=${smoothPathOk()} | " + if (result != null) "裁切成功" else "未裁切",
+            )
+        }
         return result ?: this
     }
 
-    /** 圆角诊断日志计数（前几次打出来，避免每次取图都刷屏） */
+    /** 圆角诊断日志上限：只用来确认首次适配是否生效，不需要长期输出 */
     private val roundedDiagCount = java.util.concurrent.atomic.AtomicInteger(0)
 
     private fun diagRounded(msg: String) {
-        if (roundedDiagCount.incrementAndGet() <= 8) {
+        if (roundedDiagCount.incrementAndGet() <= ROUNDED_DIAG_LIMIT) {
             LogUtils.w(TAG, "rounded", msg)
         }
     }
@@ -917,8 +932,7 @@ internal object DesktopThemeIconProvider {
      *
      * 不能直接用桌面的 `v7c`：它在 **launcher APK** 里，SystemUI 的类加载器看不到。
      */
-    private fun smoothRoundRectPath(w: Float, h: Float, corner: Float): Path? {
-        val weight = smoothWeight()
+    private fun smoothRoundRectPath(w: Float, h: Float, corner: Float, weight: Float): Path? {
         oplusPath(w, h, corner, weight)?.let { return it }
         oplusPathAdapter(w, h, corner, weight)?.let { return it }
         return fallbackRoundRectPath(w, h, corner)
@@ -968,37 +982,69 @@ internal object DesktopThemeIconProvider {
         }
 
     /**
-     * 当前桌面图标的圆角值（**绝对 dp**，以 150f 为基准）。
+     * 读桌面图标形状配置（一次跨进程读，同时取出 `smooth_corner` 与 `smooth_weight`）。
      *
-     * 读 `Settings.Secure[com.oplus.icons.icon_config]` 的 `smooth_corner`，
-     * 与桌面 `UXIconConfigUtils#initParams` 完全同源。1 秒缓存：拖滑块能跟上，又不至于每次跨进程读。
+     * ## 为什么要合并 + 缓存更久
+     *
+     * `Settings.Secure.getString` 在 SystemUI 进程里是一次 ContentProvider 查询（binder），
+     * 比本地字段读贵得多。原实现两个问题：
+     * 1. `cornerDp()` 每秒就要重读一次（TTL 1s）；
+     * 2. `smoothWeight()` **完全没有缓存**，每次裁切都读一次。
+     *
+     * 现在改为一次读取、两份值共用同一缓存，TTL 提到 2s：
+     * 拖动滑块后最迟 2s 生效，对「形状预览」这种交互完全够用，
+     * 而稳态下跨进程读从「每秒一次 / 每图一次」降到「每 2s 一次」。
      */
-    private fun cornerDp(context: Context): Float {
+    private class ShapeConfig(val corner: Float, val weight: Float)
+
+    @Volatile
+    private var shapeConfigCache: ShapeConfig? = null
+
+    @Volatile
+    private var shapeConfigAt = 0L
+
+    private fun shapeConfig(context: Context): ShapeConfig {
         val now = SystemClock.uptimeMillis()
-        val cached = cornerDpCache
-        if (cached >= 0f && now - cornerDpAt < CORNER_TTL_MS) return cached
-        val value = runCatching {
+        shapeConfigCache?.let { if (now - shapeConfigAt < CORNER_TTL_MS) return it }
+        val parsed = runCatching {
             val raw = Settings.Secure.getString(context.contentResolver, KEY_ICON_CONFIG)
             if (raw.isNullOrEmpty()) {
-                DEFAULT_CORNER_DP
+                ShapeConfig(DEFAULT_CORNER_DP, DEFAULT_SMOOTH_WEIGHT)
             } else {
-                JSONObject(raw).optDouble(JSON_SMOOTH_CORNER, DEFAULT_CORNER_DP.toDouble()).toFloat()
+                val json = JSONObject(raw)
+                ShapeConfig(
+                    corner = json.optDouble(JSON_SMOOTH_CORNER, DEFAULT_CORNER_DP.toDouble()).toFloat(),
+                    weight = json.optDouble(JSON_SMOOTH_WEIGHT, DEFAULT_SMOOTH_WEIGHT.toDouble()).toFloat(),
+                )
             }
         }.getOrElse {
             LogUtils.w(TAG, "corner", "读桌面圆角配置失败，用默认值：${it.javaClass.simpleName}: ${it.message}")
-            DEFAULT_CORNER_DP
-        }.coerceIn(0f, ICON_BASE_SIZE / 2f)
-        cornerDpCache = value
-        cornerDpAt = now
+            ShapeConfig(DEFAULT_CORNER_DP, DEFAULT_SMOOTH_WEIGHT)
+        }
+        val value = ShapeConfig(
+            corner = parsed.corner.coerceIn(0f, ICON_BASE_SIZE / 2f),
+            weight = parsed.weight,
+        )
+        shapeConfigCache = value
+        shapeConfigAt = now
         return value
     }
 
-    /** `smooth_weight`（超椭圆曲率），与桌面同一份配置 */
-    private fun smoothWeight(): Float = runCatching {
-        val raw = Settings.Secure.getString(HookEnv.context()?.contentResolver ?: return 0.99f, KEY_ICON_CONFIG)
-            ?: return 0.99f
-        JSONObject(raw).optDouble(JSON_SMOOTH_WEIGHT, 0.99).toFloat()
-    }.getOrDefault(0.99f)
+    /**
+     * 当前桌面图标的圆角值（**绝对 dp**，以 150f 为基准）。
+     *
+     * 读 `Settings.Secure[com.oplus.icons.icon_config]` 的 `smooth_corner`，
+     * 与桌面 `UXIconConfigUtils#initParams` 完全同源。
+     */
+    private fun cornerDp(context: Context): Float = shapeConfig(context).corner
+
+    /**
+     * `smooth_weight`（超椭圆曲率）。
+     *
+     * 与 [cornerDp] 共用同一份 [shapeConfig] 缓存，不再单独做跨进程读 ——
+     * 原实现每次裁切都要调一次 `Settings.Secure.getString`，是裁切路径上最贵的一步。
+     */
+    private fun smoothWeight(context: Context): Float = shapeConfig(context).weight
 
     /**
      * 可见像素包围盒；全透明返回 null。
