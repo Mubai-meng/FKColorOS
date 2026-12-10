@@ -11,15 +11,18 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.os.SystemClock
 import android.os.UserHandle
+import android.provider.Settings
 import android.util.LruCache
 import com.fr.colorostools.hook.HookEnv
 import com.fr.colorostools.ref.Reflect
 import com.fr.colorostools.utils.LogUtils
+import org.json.JSONObject
 import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -105,6 +108,50 @@ internal object DesktopThemeIconProvider {
      */
     private const val CONTENT_RATIO = 0.9f
 
+    /**
+     * 桌面图标形状配置（`Settings.Secure["com.oplus.icons.icon_config"]`）。
+     *
+     * 形如 `{"smooth_corner": 30, "smooth_corner_g2": 53.57143, "min_corner": 30, ...}`，
+     * 由「设置 → 壁纸与个性化 → 图标 → 圆角大小」写入。
+     * `smooth_corner` 是**圆角占图标边长的百分比**（30 ⇒ 30%），因此可以跨尺寸缩放：
+     * 通知图标只要按同一比例切圆角，形状就与桌面一致。
+     */
+    private const val KEY_ICON_CONFIG = "com.oplus.icons.icon_config"
+
+    private const val JSON_SMOOTH_CORNER = "smooth_corner"
+
+    private const val JSON_SMOOTH_WEIGHT = "smooth_weight"
+
+    /**
+     * 桌面画图标路径的基准尺寸。
+     *
+     * `tqb#e` 里固定传 `150f` 给 `v7c#d/f`，而 `smooth_corner` 与该值**同量纲**：
+     * 默认 30 / 150 = 20% 的圆角占比。
+     *
+     * ⚠️ 不能把它当 dp 再除图标 dp 尺寸（2026-12-10 踩坑）：
+     * 之前用 `cornerDp * (iconSizeDp / 60f)` 得 10，当拼像素传给
+     * `addSmoothRoundRect`，70px 图标的圆角只有 10px（十四%），视觉上就是方形。
+     */
+    private const val ICON_BASE_SIZE = 150f
+
+    /** 读不到配置时的兜底圆角（dp，与 ColorOS 默认主题接近） */
+    private const val DEFAULT_CORNER_DP = 30f
+
+    /** 圆角配置缓存存活时间（ms）：用户拖动滑块后要能及时跟上 */
+    private const val CORNER_TTL_MS = 1_000L
+
+    /** framework 层平滑圆角路径生成器（桌面 `v7c#c` 也是调它） */
+    private const val CLS_OPLUS_PATH = "com.oplus.graphics.OplusPath"
+
+    /** framework 层新版平滑圆角适配器 */
+    private const val CLS_OPLUS_PATH_ADAPTER = "com.oplus.graphics.OplusPathAdapter"
+
+    @Volatile
+    private var cornerDpCache = -1f
+
+    @Volatile
+    private var cornerDpAt = 0L
+
     private val PAINT = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
     // ------------------------------------------------------------------ 缓存
@@ -117,6 +164,8 @@ internal object DesktopThemeIconProvider {
         val themeChanged: Long,
         val themeChangedFlags: Long,
         val uxIconConfig: Long,
+        /** 圆角值（dp）的千分位：拖「圆角大小」滑块后必须让旧位图失效，否则形状不跟手 */
+        val cornerPermille: Int,
     )
 
     private val bitmapCache = object : LruCache<CacheKey, Bitmap>(CACHE_KIB) {
@@ -174,6 +223,7 @@ internal object DesktopThemeIconProvider {
             themeChanged = snapshot.themeChanged,
             themeChangedFlags = snapshot.themeChangedFlags,
             uxIconConfig = snapshot.uxIconConfig,
+            cornerPermille = (cornerDp(context) * 10).toInt(),
         )
         bitmapCache.get(key)?.let { return it }
         val missAt = missCache.get(key)
@@ -224,14 +274,119 @@ internal object DesktopThemeIconProvider {
 
     // ------------------------------------------------------------------ 取图
 
+    /**
+     * 主题图标是否支持该应用：`IOplusThemeManager#supportUxIcon(IUxIconPackageManagerExt, ApplicationInfo, String)Z`。
+     *
+     * 为什么必须先问这一句：`UxIconPackageManagerExt#loadItemIcon` 在主题图标包**不覆盖**该应用时
+     * 会静默回退到 `OplusThemeHelper#getDrawable`（原始图标）并**返回非 null**。
+     * 不预判就会把「原始图标」当成「主题图标」铺到 View 上：
+     *
+     * - 主题图标包不支持的应用（如 MT 管理器）看起来「没生效」—— 因为它本来就没变；
+     * - 更糟的是原始图标被 `toIconBitmap` 按状态栏尺寸重采样后再铺，与宿主原生渲染的
+     *   尺寸/抗锯齿不一致，**分组折叠动画的变换基准就对不上**。
+     *
+     * 所以支持性为 false 时直接返回 null，让宿主继续用它自己那张原始图。
+     */
+    private const val CLS_THEME_MANAGER = "android.content.res.IOplusThemeManager"
+
+    private const val M_SUPPORT_UX_ICON = "supportUxIcon"
+
+    /**
+     * 取图标位图。
+     *
+     * **直接调 `UxIconPackageManagerExt#loadItemIcon`**，不做任何「是否支持」预判。
+     *
+     * 为什么不能拦：`loadItemIcon` 内部是三条分支（反编译实证）：
+     * 1. `getDrawableFromUxIcon(...)` —— 有主题图标包且覆盖该应用时；
+     * 2. `OplusThemeHelper#getDrawable(...)` —— **没有图标包时走这里**，
+     *    它按系统「图标形状 / 圆角大小」配置渲染，正是用户改的那个设置；
+     * 3. `getDrawableInternal(...)` —— 其它兵底。
+     *
+     * 早期版本用 `supportUxIcon` 预判，它只回答「**图标包**是否覆盖该应用」。
+     * 用户没装图标包时它恒为 false，于是我们错误地放弃整个 loadItemIcon，
+     * 拿到的图既不是主题图标、也没经过系统形状配置 —— 表现就是部分应用仍然是方形。
+     *
+     * `loadItemIcon` 返回的 drawable **已经带上了当前图标形状**，因此这里不再自己切圆角，
+     * 只在它完全拿不到图时才用原始图标兵底。
+     */
     private fun loadBitmap(context: Context, pkg: String, userId: Int, sizePx: Int): Bitmap? {
-        val api = uxApi() ?: return null
         val resolved = resolveItemInfo(context, pkg, userId) ?: return null
-        val drawable = invokeLoad(api, context, resolved.first, resolved.second) ?: return null
-        return runCatching { drawable.toIconBitmap(sizePx) }.getOrElse {
+        val drawable = runCatching {
+            val api = uxApi() ?: return@runCatching null
+            invokeLoad(api, context, resolved.first, resolved.second)
+        }.getOrNull() ?: originalIcon(context, pkg, resolved.second) ?: return null
+        return runCatching { drawable.toIconBitmap(sizePx, context) }.getOrElse {
             LogUtils.w(TAG, "resolve", "位图化失败（$pkg）：${it.javaClass.simpleName}: ${it.message}")
             null
         }
+    }
+
+    /**
+     * 应用原始图标（`PackageManager#getDrawableInternal`）。
+     *
+     * 这是桌面在「没有主题图标包」时用的同一个取图入口，保证我们拿到的是**真实应用图标**
+     * 而不是某个退化占位图。反射失败时退回公开的 `getApplicationIcon`。
+     */
+    private fun originalIcon(context: Context, pkg: String, appInfo: ApplicationInfo): Drawable? {
+        val pm = context.packageManager
+        val internal = runCatching {
+            val m = pm.javaClass.getMethod(
+                "getDrawableInternal",
+                String::class.java, Integer.TYPE,
+                ApplicationInfo::class.java, Boolean::class.javaPrimitiveType,
+            ).apply { isAccessible = true }
+            m.invoke(pm, pkg, appInfo.icon, appInfo, true) as? Drawable
+        }.getOrNull()
+        return (internal ?: runCatching { pm.getApplicationIcon(appInfo) }.getOrNull())?.mutate()
+    }
+
+    /**
+     * 问系统「当前主题图标包是否支持这个包」。
+     *
+     * 第一个参数是 `IUxIconPackageManagerExt`（就是我们的 manager 实例）。
+     * 反射失败/方法缺失时**返回 true**（保持原有行为：宁可尝试，不可静默失效），
+     * 因为真正的判据在 `loadItemIcon` 内部还会再走一遍。
+     */
+    private fun themeIconSupported(
+        api: UxIconApi,
+        context: Context,
+        pkg: String,
+        appInfo: ApplicationInfo,
+    ): Boolean {
+        val manager = uxManager(api, context) ?: return true
+        val method = themeSupportMethod() ?: return true
+        return runCatching {
+            method.invoke(null, manager, appInfo, pkg) as? Boolean ?: true
+        }.getOrElse {
+            LogUtils.w(TAG, "resolve", "supportUxIcon 调用失败（$pkg）：${it.javaClass.simpleName}: ${it.message}")
+            true
+        }
+    }
+
+    @Volatile
+    private var supportMethodCache: Method? = null
+
+    @Volatile
+    private var supportMethodTried = false
+
+    /** `IOplusThemeManager#supportUxIcon` 静态方法句柄（只解析一次） */
+    private fun themeSupportMethod(): Method? {
+        if (supportMethodTried) return supportMethodCache
+        synchronized(apiLock) {
+            if (!supportMethodTried) {
+                val cls = Reflect.classOrNull(HookEnv.classLoader, CLS_THEME_MANAGER)
+                supportMethodCache = cls?.declaredMethods?.firstOrNull {
+                    it.name == M_SUPPORT_UX_ICON &&
+                        it.parameterCount == 3 &&
+                        it.returnType == Boolean::class.javaPrimitiveType
+                }?.apply { runCatching { isAccessible = true } }
+                if (supportMethodCache == null) {
+                    LogUtils.i(TAG, "install", "$CLS_THEME_MANAGER#$M_SUPPORT_UX_ICON 未命中，跳过主题图标支持性预判")
+                }
+                supportMethodTried = true
+            }
+        }
+        return supportMethodCache
     }
 
     /**
@@ -639,14 +794,19 @@ internal object DesktopThemeIconProvider {
     // ------------------------------------------------------------------ 位图化
 
     /**
-     * Drawable → 正方形位图。
+     * Drawable → 正方形位图（已按桌面圆角切好）。
      *
-     * 两步：先按目标尺寸渲染到整块画布，再**裁掉四周全透明区域后居中铺满**。
-     * 第二步是必要的：桌面图标（`AdaptiveIconDrawable`）自带约 1/6 的自适应边距，
-     * 直接原样缩到状态栏那 20dp 里会显得比旁边的系统图标小一圈。裁掉空白再按
-     * [CONTENT_RATIO] 铺回，视觉尺寸才和系统图标对齐、又不至于顶到边。
+     * 三步：
+     * 1. 按目标尺寸渲染到整块画布，**裁掉四周全透明区域**（`AdaptiveIconDrawable`
+     *    自带约 1/6 自适应边距，不裁会显得比旁边系统图标小一圈）；
+     * 2. 把裁出来的内容缩放到 `size * CONTENT_RATIO`，并在**这个内容的边界上**切圆角；
+     * 3. 居中铺回目标画布。
+     *
+     * ⚠️ 圆角必须切在第 2 步的内容上，不能切在整块画布上（2026-12-10 踩坑）：
+     * 内容只占 90%，切在 100% 画布上会让圆角落在透明区，
+     * 实际可见的圆角比计算值小一圈，看起来仍然偏方。
      */
-    private fun Drawable.toIconBitmap(targetPx: Int): Bitmap {
+    private fun Drawable.toIconBitmap(targetPx: Int, context: Context): Bitmap {
         val size = targetPx.coerceIn(SIZE_MIN, SIZE_MAX)
         val full = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val savedBounds = Rect(bounds)
@@ -657,22 +817,188 @@ internal object DesktopThemeIconProvider {
         runCatching { bounds = savedBounds }
         val visible = full.visibleBounds() ?: return full
 
-        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val content = (size * CONTENT_RATIO).coerceAtLeast(1f)
+        val content = (size * CONTENT_RATIO).coerceAtLeast(1f).toInt()
         val scale = minOf(
             content / visible.width().toFloat(),
             content / visible.height().toFloat(),
         )
-        val drawWidth = visible.width() * scale
-        val drawHeight = visible.height() * scale
+        val drawWidth = (visible.width() * scale).toInt().coerceAtLeast(1)
+        val drawHeight = (visible.height() * scale).toInt().coerceAtLeast(1)
+
+        // 先把内容缩到自己的小画布，在它自己的边界上切圆角
+        val contentBmp = Bitmap.createBitmap(drawWidth, drawHeight, Bitmap.Config.ARGB_8888)
+        Canvas(contentBmp).drawBitmap(
+            full, visible,
+            RectF(0f, 0f, drawWidth.toFloat(), drawHeight.toFloat()), PAINT,
+        )
+        runCatching { full.recycle() }
+        val shaped = contentBmp.rounded(context)
+
+        // 再居中铺回目标画布（不缩放，保持刚切好的形状）
+        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val left = (size - drawWidth) / 2f
         val top = (size - drawHeight) / 2f
-        Canvas(out).drawBitmap(full, visible, RectF(left, top, left + drawWidth, top + drawHeight), PAINT)
-        // `full` 只是中间画布，画完就没用了 —— 主动回收，别把它留给 GC 慢慢等
-        // （192×192 ARGB_8888 = 147 KiB 原生内存，一次通知刷新可能连做十几个包）
-        runCatching { full.recycle() }
+        Canvas(out).drawBitmap(shaped, left, top, PAINT)
+        if (shaped !== contentBmp) runCatching { contentBmp.recycle() }
         return out
     }
+
+    /**
+     * 按桌面「圆角大小」把位图切成同形状的圆角。
+     *
+     * ## 为什么必须在位图层做，而不是交给宿主
+     *
+     * 宿主的通知图标背景是**固定 8dp 圆角**（`oplus_notification_small_icon_roundbg.xml`，
+     * 与桌面设置无关），且 `updateIconRoundness` 只换 background + `setClipToOutline`，
+     * 不碰 drawable 本身。我们铺上去的是 BitmapDrawable，`clipToOutline` 又依赖 View 的
+     * outline provider，在折叠/展开重排时容易丢失 —— 这正是「展开是椭圆、折叠变方形」的原因。
+     * 直接切在像素上，任何状态都不会退化。
+     *
+     * ## 形状算法直接复用桌面
+     *
+     * 桌面 `tqb#e` 用 `v7c`（`UxRoundRectUtil`）生成 Path：
+     * `d(150, 150, corner)` → `OplusPath#addSmoothRoundRect(..., corner, smoothWeight)`，
+     * 失败回退手写贝塞尔。基准尺寸固定 **150f**、corner 是**绝对 dp**。
+     * 这里按「通知图标尺寸 / 150」等比缩放 corner，再调同一个工具类，
+     * 形状才能与桌面一致（自己用 `addRoundRect` 只是普通圆角，没有超椭圆曲率）。
+     */
+    private fun Bitmap.rounded(context: Context): Bitmap {
+        val cornerRaw = cornerDp(context)
+        if (cornerRaw <= 0f) return this
+        // 与桌面完全同口径：`smooth_corner` 与基准 150 同量纲，比值就是圆角占边长的比例。
+        // 直接乘本张位图的边长得到像素半径，不经过 density 换算。
+        val ratio = (cornerRaw / ICON_BASE_SIZE).coerceIn(0f, 0.5f)
+        val scaledCorner = width * ratio
+        if (scaledCorner <= 0f) return this
+        val result = runCatching {
+            val path = smoothRoundRectPath(width.toFloat(), height.toFloat(), scaledCorner)
+                ?: return@runCatching null
+            val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            canvas.clipPath(path)
+            canvas.drawBitmap(this, 0f, 0f, PAINT)
+            recycle()
+            out
+        }.getOrElse {
+            LogUtils.w(TAG, "rounded", "圆角裁切失败：${it.javaClass.simpleName}: ${it.message}")
+            null
+        }
+        diagRounded(
+            "${width}px corner=$cornerRaw→${scaledCorner}px(${(ratio * 100).toInt()}%) | " +
+                "smooth=${smoothPathOk()} | " + if (result != null) "裁切成功" else "未裁切",
+        )
+        return result ?: this
+    }
+
+    /** 圆角诊断日志计数（前几次打出来，避免每次取图都刷屏） */
+    private val roundedDiagCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+    private fun diagRounded(msg: String) {
+        if (roundedDiagCount.incrementAndGet() <= 8) {
+            LogUtils.w(TAG, "rounded", msg)
+        }
+    }
+
+    /** 平滑圆角路径是否可用（仅供诊断，不缓存） */
+    private fun smoothPathOk(): String = when {
+        oplusPath(10f, 10f, 2f, 0.99f) != null -> "OplusPath"
+        oplusPathAdapter(10f, 10f, 2f, 0.99f) != null -> "Adapter"
+        else -> "fallback"
+    }
+
+    /**
+     * 用平滑圆角生成 Path。
+     *
+     * 与桌面完全同源的三层策略：
+     * 1. **`com.oplus.graphics.OplusPath#addSmoothRoundRect`** —— framework 类，
+     *    SystemUI 进程可直接访问（桌面 `v7c#c` 也是调它）；
+     * 2. **`com.oplus.graphics.OplusPathAdapter#addSmoothRoundRect`** —— 新版实现；
+     * 3. 普通圆角（`Path#addRoundRect`）—— 两者都不可用时的兜底。
+     *
+     * 不能直接用桌面的 `v7c`：它在 **launcher APK** 里，SystemUI 的类加载器看不到。
+     */
+    private fun smoothRoundRectPath(w: Float, h: Float, corner: Float): Path? {
+        val weight = smoothWeight()
+        oplusPath(w, h, corner, weight)?.let { return it }
+        oplusPathAdapter(w, h, corner, weight)?.let { return it }
+        return fallbackRoundRectPath(w, h, corner)
+    }
+
+    /** `OplusPath#addSmoothRoundRect(l,t,r,b,radiusX,radiusY,smoothWeight,Direction)` */
+    private fun oplusPath(w: Float, h: Float, corner: Float, weight: Float): Path? = runCatching {
+        val cls = Reflect.classOrNull(HookEnv.classLoader, CLS_OPLUS_PATH) ?: return@runCatching null
+        val path = Path()
+        val wrapper = cls.getDeclaredConstructor(Path::class.java)
+            .apply { isAccessible = true }
+            .newInstance(path)
+        val m = cls.getDeclaredMethod(
+            "addSmoothRoundRect",
+            Float::class.javaPrimitiveType, Float::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType, Float::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType, Float::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType, Path.Direction::class.java,
+        ).apply { isAccessible = true }
+        m.invoke(wrapper, 0f, 0f, w, h, corner, corner, weight, Path.Direction.CW)
+        path
+    }.getOrNull()
+
+    /** `OplusPathAdapter#addSmoothRoundRect(...)`（新实现，构造带 NEW_PATH_SMOOTH 标志） */
+    private fun oplusPathAdapter(w: Float, h: Float, corner: Float, weight: Float): Path? = runCatching {
+        val cls = Reflect.classOrNull(HookEnv.classLoader, CLS_OPLUS_PATH_ADAPTER) ?: return@runCatching null
+        val flag = cls.getField("NEW_PATH_SMOOTH").getInt(null)
+        val path = Path()
+        val wrapper = cls.getDeclaredConstructor(Path::class.java, Integer.TYPE)
+            .apply { isAccessible = true }
+            .newInstance(path, flag)
+        val m = cls.getDeclaredMethod(
+            "addSmoothRoundRect",
+            Float::class.javaPrimitiveType, Float::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType, Float::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType, Float::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType, Path.Direction::class.java,
+        ).apply { isAccessible = true }
+        m.invoke(wrapper, 0f, 0f, w, h, corner, corner, weight, Path.Direction.CW)
+        path
+    }.getOrNull()
+
+    /** 普通圆角（工具类不可用时的兜底） */
+    private fun fallbackRoundRectPath(w: Float, h: Float, corner: Float): Path =
+        Path().apply {
+            addRoundRect(RectF(0f, 0f, w, h), corner, corner, Path.Direction.CW)
+        }
+
+    /**
+     * 当前桌面图标的圆角值（**绝对 dp**，以 150f 为基准）。
+     *
+     * 读 `Settings.Secure[com.oplus.icons.icon_config]` 的 `smooth_corner`，
+     * 与桌面 `UXIconConfigUtils#initParams` 完全同源。1 秒缓存：拖滑块能跟上，又不至于每次跨进程读。
+     */
+    private fun cornerDp(context: Context): Float {
+        val now = SystemClock.uptimeMillis()
+        val cached = cornerDpCache
+        if (cached >= 0f && now - cornerDpAt < CORNER_TTL_MS) return cached
+        val value = runCatching {
+            val raw = Settings.Secure.getString(context.contentResolver, KEY_ICON_CONFIG)
+            if (raw.isNullOrEmpty()) {
+                DEFAULT_CORNER_DP
+            } else {
+                JSONObject(raw).optDouble(JSON_SMOOTH_CORNER, DEFAULT_CORNER_DP.toDouble()).toFloat()
+            }
+        }.getOrElse {
+            LogUtils.w(TAG, "corner", "读桌面圆角配置失败，用默认值：${it.javaClass.simpleName}: ${it.message}")
+            DEFAULT_CORNER_DP
+        }.coerceIn(0f, ICON_BASE_SIZE / 2f)
+        cornerDpCache = value
+        cornerDpAt = now
+        return value
+    }
+
+    /** `smooth_weight`（超椭圆曲率），与桌面同一份配置 */
+    private fun smoothWeight(): Float = runCatching {
+        val raw = Settings.Secure.getString(HookEnv.context()?.contentResolver ?: return 0.99f, KEY_ICON_CONFIG)
+            ?: return 0.99f
+        JSONObject(raw).optDouble(JSON_SMOOTH_WEIGHT, 0.99).toFloat()
+    }.getOrDefault(0.99f)
 
     /**
      * 可见像素包围盒；全透明返回 null。

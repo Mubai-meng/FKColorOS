@@ -119,17 +119,38 @@ internal object ThemeStoreHook {
     /** 开屏管理器（混淆名）：本机 17.11.21 = `com.nearme.themespace.ad.l` */
     private const val CLS_SPLASH_MANAGER = "com.nearme.themespace.ad.l"
 
-    /** 自有（本地缓存）开屏素材管理器：本机 = `com.nearme.themespace.ad.self.f` */
-    private const val CLS_SELF_SPLASH = "com.nearme.themespace.ad.self.f"
+    /** 自有（本地缓存）开屏素材判定所在的类（方法名与所在类均会漂移，按形状定位） */
+    private const val CLS_SELF_SPLASH = "com.nearme.themespace.ad.self.d"
+
+    /**
+     * 自有开屏判定的旧类名（17.11.21：`ad.self.f#M(Context,SplashDto)Z`）。
+     *
+     * 17.20.9 起该类只剩一个 `a(TextView,Z)V` 桥接方法，判定整体迁到了 `ad.self.d#f(...)`。
+     * 两个类名都试，按形状校验后才挂。
+     */
+    private const val CLS_SELF_SPLASH_LEGACY = "com.nearme.themespace.ad.self.f"
+
+    /** 自有开屏判定的参数类型（按名字比，不用 Class 身份） */
+    private const val CLS_CONTEXT = "android.content.Context"
 
     /** 会员到期时间伪造值：2100-01-01 00:00:00 UTC（远离 now，且不溢出） */
     private const val VIP_END_TIME = 4102444800000L
 
     /**
-     * 主题基础服务的「试用还原」执行体：`nd.s` = `AtomTrialRecoverApplyManager`（混淆名），
-     * 入口 `e0()V`。见 [hookTrialRecover]。
+     * 主题基础服务的「试用还原」执行体（`AtomTrialRecoverApplyManager`）。
+     *
+     * 两个已知混淆名：17.11.21 是 `nd.s`；17.20.9 已整类迁移到未混淆路径
+     * `com.nearme.themespace.resourcemanager.apply.atom.manager.v`。
+     *
+     * 按**构造签名**锚定（`(Context, ApplyParams, resourcemanager.apply.e)`）而不是只认类名 ——
+     * 该类在 17.20.9 仍未混淆，构造签名一字未改。
      */
-    private const val CLS_TRIAL_RECOVER = "nd.s"
+    private val TRIAL_RECOVER_CLASSES = listOf(
+        "com.nearme.themespace.resourcemanager.apply.atom.manager.v",
+        "nd.s",
+    )
+
+    /** 试用还原执行方法名（`e0` 两版都未变，但参数个数变了） */
     private const val M_TRIAL_RECOVER = "e0"
 
     /** 会员剩余天数展示值（与上游一致） */
@@ -228,21 +249,7 @@ internal object ThemeStoreHook {
             }
         }
         // ---- 开屏：自有素材可用性（自有广告同样不该出现）----
-        val selfSplash = Reflect.classOrNull(HookEnv.classLoader, CLS_SELF_SPLASH)
-        if (selfSplash == null) {
-            LogUtils.w(TAG, "install", "$CLS_SELF_SPLASH 不存在，跳过自有开屏拦截")
-        } else {
-            val m = selfSplash.declaredMethods.firstOrNull {
-                it.name == "M" && it.parameterCount == 2 &&
-                    it.returnType == java.lang.Boolean.TYPE &&
-                    it.parameterTypes[1]?.name == CLS_SPLASH_DTO
-            }
-            if (m == null) {
-                LogUtils.w(TAG, "install", "自有开屏判定 M(Context,SplashDto)Z 不存在，跳过")
-            } else {
-                n += if (hookConst(method = m, label = "self-splash", value = false, flag = Flags::ads)) 1 else 0
-            }
-        }
+        n += hookSelfSplashGate()
         // ---- 开屏 DTO 字段（双保险：另有分支直接读 DTO 时也拿不到可展示数据）----
         n += hookConstGetter(CLS_SPLASH_DTO, "getAdData", "splash-ad-data", null, Flags::ads)
         n += hookConstGetter(CLS_SPLASH_DTO, "getShowTime", "splash-show-time", 0, Flags::ads)
@@ -257,7 +264,28 @@ internal object ThemeStoreHook {
     }
 
     /**
-     * 找开屏展示判定：`y(SplashDto)Z`（17.11.21）。
+     * 自有（本地缓存）开屏判定：`(Context, SplashDto) -> boolean`，返回 true 表示本地有素材可用。
+     *
+     * 两个已知类名都试（新 `ad.self.d` / 旧 `ad.self.f`），只认**形状**不认方法名 ——
+     * 17.11.21 是 `self.f#M`，17.20.9 已变成 `self.d#f`，方法名与所在类同时漂移。
+     */
+    private fun hookSelfSplashGate(): Int {
+        for (className in listOf(CLS_SELF_SPLASH, CLS_SELF_SPLASH_LEGACY)) {
+            val cls = Reflect.classOrNull(HookEnv.classLoader, className) ?: continue
+            val m = cls.declaredMethods.firstOrNull {
+                it.parameterCount == 2 &&
+                    it.returnType == java.lang.Boolean.TYPE &&
+                    it.parameterTypes[0]?.name == CLS_CONTEXT &&
+                    it.parameterTypes[1]?.name == CLS_SPLASH_DTO
+            } ?: continue
+            return if (hookConst(method = m, label = "self-splash", value = false, flag = Flags::ads)) 1 else 0
+        }
+        LogUtils.w(TAG, "install", "自有开屏判定 (Context,SplashDto)Z 不存在，跳过")
+        return 0
+    }
+
+    /**
+     * 找开屏展示判定：`(SplashDto)Z`（17.11.21 叫 `y`，17.20.9 叫 `z`）。
      *
      * 名字漂移时退化为「唯一一个 (SplashDto)→boolean 的方法」——
      * 该形状在 `ad.l` 里唯一（其余是 `G()Z`、`K()Z` 之类无参）。
@@ -353,50 +381,54 @@ internal object ThemeStoreHook {
      * 主题基础服务侧（`com.oplus.themestore`）的「试用不过期」。
      *
      * 该包**没有** `ThemeTrialExpireReceiver`（到期广播只注册在商店），但它是**实际执行还原**
-     * 的那一端：`nd.s`（`AtomTrialRecoverApplyManager.java`）的 `e0()V` 会遍历校验器
-     * （`TrialRecoverResInstallValidate` = `hd.l` 等），任一个 `pd.d#b()` 为 false 就
-     * `qd.b#u()` **恢复默认主题** —— 这就是「试用到期主题被打回」的最后一步。
+     * 的那一端：`AtomTrialRecoverApplyManager` 的 `e0(...)` 会遍历校验器
+     * （`TrialRecoverResInstallValidate` 等），任一个校验为 false 就**恢复默认主题** ——
+     * 这就是「试用到期主题被打回」的最后一步。
      *
-     * 直接跳过 `e0()` 即可：它属于 trial-recover 专用 apply 流程，普通主题应用走别的
+     * 直接跳过 `e0(...)` 即可：它属于 trial-recover 专用 apply 流程，普通主题应用走别的
      * manager（父类 `resourcemanager.apply.b` 里没有 `e0`，已核对）。
      *
-     * 类名是混淆名，用**形状锚定**而不是只认名字：
-     * 构造 `(Context, ApplyParams, apply/d)` + public 无参 `e0()V` 同时成立才挂，
-     * 否则打 WARN 跳过（宁可失效，也不误挂别的方法）。
+     * 类名是混淆名（17.11.21 = `nd.s`，17.20.9 = 未混淆全路径），用**构造签名**锚定；
+     * `e0` 的**参数个数会变**（17.11.21 是 `e0()V`，17.20.9 是
+     * `e0(ModuleApplyState, boolean, AsyncTaskCoordinator)V`），所以只按名字取、不限定参数个数。
+     * 宁可失效，也不误挂别的方法。
      */
     private fun hookTrialRecover(): Int {
-        val cls = Reflect.classOrNull(HookEnv.classLoader, CLS_TRIAL_RECOVER)
-        if (cls == null) {
-            LogUtils.w(TAG, "install", "$CLS_TRIAL_RECOVER 不存在（混淆名随版本变化），跳过基础服务试用还原拦截")
-            return 0
-        }
-        val anchored = cls.declaredConstructors.any {
-            it.parameterCount == 3 && it.parameterTypes[0]?.name == "android.content.Context" &&
-                it.parameterTypes[1]?.name == "com.nearme.themespace.base.apply.model.ApplyParams" &&
-                it.parameterTypes[2]?.name == "com.nearme.themespace.resourcemanager.apply.d"
-        }
-        if (!anchored) {
-            LogUtils.w(TAG, "install", "$CLS_TRIAL_RECOVER 构造签名不符（疑似改名复用），跳过试用还原拦截")
-            return 0
-        }
-        val m = cls.declaredMethods.firstOrNull {
-            it.name == M_TRIAL_RECOVER && it.parameterCount == 0 && it.returnType == Void.TYPE
-        }
-        if (m == null) {
-            LogUtils.w(TAG, "install", "$CLS_TRIAL_RECOVER#$M_TRIAL_RECOVER()V 不存在，跳过试用还原拦截")
-            return 0
-        }
-        return if (runCatching {
-                HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
-                    override fun intercept(chain: XposedInterface.Chain): Any? =
-                        if (Flags.keepTrial()) null else chain.proceed()
-                })
-                true
-            }.getOrElse {
-                logHookFail(m, it)
-                false
+        for (className in TRIAL_RECOVER_CLASSES) {
+            val cls = Reflect.classOrNull(HookEnv.classLoader, className) ?: continue
+            val anchored = cls.declaredConstructors.any {
+                it.parameterCount == 3 && it.parameterTypes[0]?.name == "android.content.Context" &&
+                    it.parameterTypes[1]?.name == "com.nearme.themespace.base.apply.model.ApplyParams" &&
+                    it.parameterTypes[2]?.name?.startsWith("com.nearme.themespace.resourcemanager.apply.") == true
             }
-        ) 1 else 0
+            if (!anchored) {
+                LogUtils.w(TAG, "install", "$className 构造签名不符（疑似改名复用），跳过试用还原拦截")
+                continue
+            }
+            val m = cls.declaredMethods.firstOrNull {
+                it.name == M_TRIAL_RECOVER && it.returnType == Void.TYPE
+            }
+            if (m == null) {
+                LogUtils.w(TAG, "install", "$className#$M_TRIAL_RECOVER(...)V 不存在，跳过试用还原拦截")
+                continue
+            }
+            return if (runCatching {
+                    HookEnv.module.hook(m).intercept(object : XposedInterface.Hooker {
+                        override fun intercept(chain: XposedInterface.Chain): Any? =
+                            if (Flags.keepTrial()) null else chain.proceed()
+                    })
+                    true
+                }.getOrElse {
+                    logHookFail(m, it)
+                    false
+                }
+            ) 1 else 0
+        }
+        LogUtils.w(
+            TAG, "install",
+            "试用还原执行体不存在（候选 ${TRIAL_RECOVER_CLASSES.joinToString()}），跳过基础服务试用还原拦截",
+        )
+        return 0
     }
 
     // ================================================================ 通用工具

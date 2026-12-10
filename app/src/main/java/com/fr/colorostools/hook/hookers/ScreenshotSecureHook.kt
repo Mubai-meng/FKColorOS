@@ -72,9 +72,27 @@ import java.util.concurrent.atomic.AtomicBoolean
  *    只在状态切换时写字段并刷一次 Surface，平时只做一次 volatile / AtomicBoolean 读。
  *    开关值每 [SETTING_CHECK_INTERVAL] 次热路径调用才读一次 remote prefs，
  *    避免每帧走 SharedPreferences 的锁。
- * 3. **App 侧兜底：`containsSecureLayers()` 返回 false**。即使某个窗口因策略
- *    未被 system 侧刷新（或 ROM 分支的 `captureDisplay` 另有判定），截屏 App
- *    也不会再把整张结果丢弃。该钩子只在截屏时调用一次，零常驻开销。
+ * 3. **App 侧兜底：`window_secure` 恒 false**。即使某个窗口因策略未被 system 侧刷新，
+ *    截屏 App 也不会再把整张结果丢弃。该钩子只在截屏时调用一次，零常驻开销。
+ *
+ * ## ⚠️ 17.11.8 升级踩的坑（本文件已修，勿回退）
+ *
+ * 旧实现挂 `com.oplus.screenshot.OplusScreenCapture$ScreenshotHardwareBuffer#containsSecureLayers()`，
+ * 而 17.11.8 起**这个方法已从截屏 App 里删除**。更隐蔽的是：该同全限定名的类存在于
+ * **oplus-framework.jar**，于是 `Class.forName` 仍能成功、钩子照常装上并打「已挂」锚点日志，
+ * 而截屏 App 自己**根本不调用它** —— 表现为「日志显示安装成功、功能依旧失效」的假成功。
+ *
+ * 新版判定链路（`com.oplus.screenshot.screenshot.task.b#h`，混淆名）：
+ *
+ * ```
+ * dumpsys window screenshot  →  {"window_secure":..., "secure_name":[...]}
+ *   └─ JSONObject#getBoolean("window_secure")
+ *        ├─ 为 1 ⇒ 上报 permission_denied + 提示 reject_on_secure_window_v3，返回 null
+ *        └─ 否则继续 3×3 像素探测（x12#J → SurfaceControl 小区域截图）
+ * ```
+ *
+ * system 侧总闸生效时 secure layer 已不 secure，像素探测取到的是正常内容，不会误判。
+ * 所以 App 侧只需拦 `window_secure` 这一个键。
  *
  * 全程不新增线程、不轮询、不注册广播 / ContentObserver；不做 DexKit 扫描；
  * 字段名 / 方法名 / 类名都是已实证的稳定名，类或方法缺失时只记一条日志并跳过。
@@ -90,12 +108,23 @@ internal object ScreenshotSecureHook {
     private const val TAG = "ScreenshotSecure"
 
     private const val CLS_WMS = "com.android.server.wm.WindowManagerService"
-    private const val CLS_OPS_BUFFER =
-        "com.oplus.screenshot.OplusScreenCapture\$ScreenshotHardwareBuffer"
+
+    /**
+     * 截屏 App 侧判定入口：`org.json.JSONObject#getBoolean(String)`。
+     *
+     * 17.11.8 起宿主不再用 `ScreenshotHardwareBuffer#containsSecureLayers()` 判丢弃，
+     * 改为先 `dumpsys window screenshot` 拿窗口 JSON、读 `window_secure` 键，为 1 就直接
+     * 丢弃并上报 `permission_denied`（见 `screenshot.task.b#h`）。
+     * 键名与 `JSONObject` 都是稳定名，比混淆的 `screenshot.task.b` / `ku` 耐升级。
+     */
+    private const val CLS_JSON_OBJECT = "org.json.JSONObject"
 
     private const val METHOD_DISABLE_SECURE = "getDisableSecureWindows"
     private const val METHOD_REFRESH_SECURE = "refreshSecureSurfaceState"
-    private const val METHOD_CONTAINS_SECURE = "containsSecureLayers"
+    private const val METHOD_GET_BOOLEAN = "getBoolean"
+
+    /** 宿主判「窗口是否 secure」用的 JSON 键 */
+    private const val KEY_WINDOW_SECURE = "window_secure"
 
     private const val FIELD_DISABLE_SECURE = "mDisableSecureWindows"
     private const val FIELD_ROOT = "mRoot"
@@ -245,33 +274,38 @@ internal object ScreenshotSecureHook {
 
     fun installInScreenshotApp() {
         enabledCache = HookEnv.settingBoolean(ScreenshotSecureConfig.KEY_ENABLED, false)
-        val cls = Reflect.classOrNull(HookEnv.classLoader, CLS_OPS_BUFFER)
+        val cls = Reflect.classOrNull(HookEnv.classLoader, CLS_JSON_OBJECT)
         if (cls == null) {
-            LogUtils.w(TAG, "installInScreenshotApp", "$CLS_OPS_BUFFER 不存在，跳过 App 侧兜底")
+            LogUtils.w(TAG, "installInScreenshotApp", "$CLS_JSON_OBJECT 不存在，跳过 App 侧兜底")
             return
         }
-        val method = Reflect.findMethod(cls, METHOD_CONTAINS_SECURE, 0)
+        val method = Reflect.findMethod(cls, METHOD_GET_BOOLEAN, 1, mapOf(0 to "String"))
         if (method == null) {
-            LogUtils.w(TAG, "installInScreenshotApp", "$METHOD_CONTAINS_SECURE() 不存在，跳过 App 侧兜底")
+            LogUtils.w(
+                TAG, "installInScreenshotApp",
+                "$CLS_JSON_OBJECT#$METHOD_GET_BOOLEAN(String) 不存在，跳过 App 侧兜底",
+            )
             return
         }
         val ok = runCatching {
             HookEnv.module.hook(method).intercept(object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
-                    // 这里只会被截屏路径调用（一次截图一次），直接读设置即可
-                    if (HookEnv.settingBoolean(ScreenshotSecureConfig.KEY_ENABLED, false)) {
+                    // 只在问 window_secure 时改判，其余键（含宿主自己的其它 JSON 读取）原样放行
+                    if (chain.args.getOrNull(0) == KEY_WINDOW_SECURE &&
+                        HookEnv.settingBoolean(ScreenshotSecureConfig.KEY_ENABLED, false)
+                    ) {
                         return false
                     }
                     return chain.proceed()
                 }
             })
         }.onFailure {
-            LogUtils.w(TAG, "installInScreenshotApp", "挂 containsSecureLayers 失败：${it.message}")
+            LogUtils.w(TAG, "installInScreenshotApp", "挂 $METHOD_GET_BOOLEAN 失败：${it.message}")
         }.isSuccess
         if (ok) {
             LogUtils.anchor(
                 TAG, "installInScreenshotApp",
-                "已挂 ScreenshotHardwareBuffer#$METHOD_CONTAINS_SECURE（不再丢弃含安全层的截图）",
+                "已挂 JSONObject#$METHOD_GET_BOOLEAN（$KEY_WINDOW_SECURE 恒 false，不再丢弃含安全层的截图）",
             )
         }
     }

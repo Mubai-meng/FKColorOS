@@ -1,5 +1,37 @@
 # FKColorOS 更新日志
 
+## v1.6.4 · 2026-12-10
+
+版本号 1.6.4（194），纯 64 位（arm64-v8a），签名方案 V2 + V3。**ColorOS 17.0.2.301 适配：重定位失效锤点，并修复「隐藏安全访问提示」与「通知图标跟随桌面主题」两个回归。**
+
+### 修复
+
+- **文件管理「隐藏安全访问提示」重新生效且不再破坏布局**。17.14.2 把判定与挂载/布局合并成了 `w35#n(ViewGroup, FragmentActivity, m33)V`：它在 `show == false` 时先 `container.setVisibility(GONE)` 再 `heightCallback.invoke(0)`（高度归 0 ⇒ 列表 top inset 重置），然后才 return。上一版把整个方法体跳掉，inset 重置跟着没跑，导致列表被顶偏、滑不动。现改为掐它的上游纯取值方法 `dw3.e(FragmentActivity)String`（全 APK 仅 `w35#n` 调它两次，无副作用）返回 null，宿主自己走「隐藏 + inset 归零」分支，**布局修正照常执行**。旧形状路径保留作兵底。
+- **通知图标形状不跟随桌面设置（部分应用仍为方形）**。根因有两层：
+  1. `UxIconPackageManagerExt#loadItemIcon` 内部三条分支，**没装图标包时走 `OplusThemeHelper#getDrawable`**，它按系统「图标形状 / 圆角大小」渲染。早期用 `IOplusThemeManager#supportUxIcon` 预判，而它只回答「**图标包**是否覆盖该应用」，没装图标包时恒为 false ⇒ 整个 `loadItemIcon` 被跳过，拿到的是未应用形状的图（MT 管理器即如此）。现已去掉该预判，直接调 `loadItemIcon`。
+  2. 圆角换算量纲错了：桌面 `tqb#e` 调 `v7c.d(150, 150, getMDefaultCorner())`，`smooth_corner`（默认 30）与基准 **150 同量纲**，比例 = 20%。旧实现按 `cornerDp × (iconSizeDp / 60f)` 算，70px 图标只得 10px 圆角（14%），视觉上仍是方形。现改为 `width × (corner / 150)`。
+  3. 圆角原先切在整块画布上，而内容只占 `CONTENT_RATIO`（90%），圆角落在透明区、实际可见圆角偏小。现改为**先裁透明边、在内容自身边界上切圆角**，再居中铺回。
+- **状态栏图标「瞬间正常、随即变方」**。宿主 `StatusBarIconView#updateDrawable(boolean)` 先调 `StatusBarIconControllerExImpl#updateStatusBarIconDrawable(...)`：`preloadedIcon != null` 时返回 false（交回 `getIcon`，我们的图生效）；否则 `launch { SharedIconManager.getSharedStatusBarIcon(...) → iconView.updateDrawable(原图) }` 并返回 true，**完全绕过 `getIcon`**。时序即「首帧圆角图 → 宿主异步盖回原图」。新增通道 hook 该方法，命中时自己装圆角图并返回 true，短路宿主的异步覆盖。
+- **分组折叠态图标变方**。`onContentUpdated` / `resolveHeaderViews` / `updateIconColor` 只在特定时机回调，折叠那一次重设不一定经过它们。新增底层通道 hook `com.android.internal.widget.CachingIconView#setImageDrawable`——所有通知行（折叠子行 / 展开 / 悬浮 / 锁屏）的最终设图出口，沿视图树反查包名，`ThreadLocal` 防重入。
+- **通知图标：`image_icon_tag` 未同步**。宿主 `ImageTransformState#initFrom` 把 `mIcon` 读成 `iconView.getTag(image_icon_tag)`，`sameAs()` 再用 `Icon.sameAs` 判等决定折叠动画能否复用 View。tag 为空或不一致 ⇒ 恒 false ⇒ 强制 crossfade 重建。三处换图点（通知行 / 锁屏行 / 胶囊）已统一封装 `applyThemeIcon()` 同步 tag。
+- **「重新优化 Dex」必然全部失败**。`optimizeApps(null, ...)` 传的 controller 为 null，`controller?.performDexOptMode(pack) == true` 恒 false；且 `IPackageServiceController` 等 7 个 AIDL **全仓库只有调用方、没有宿主侧实现**。改为走 root shell `cmd package compile -m speed -f <pkg>`，用退出码判成败。
+- **截屏：App 侧 hook 是「假成功」**。旧实现挂 `OplusScreenCapture$ScreenshotHardwareBuffer#containsSecureLayers()`，17.11.8 已删除该方法，但同名类在 **oplus-framework.jar** 里，于是 `Class.forName` 仍成功、钩子照装、日志打「已挂」而 App 不调用。改为拦 `org.json.JSONObject#getBoolean(String)`，仅当 key 为 `window_secure` 时返回 false。
+- **USB 调试磁贴的兜底锤点是死代码**：`UsbDebugHook` 把兜底写成 `com.android.server.wm.PhoneWindowManager`（该 FQN 任何版本都不存在，AOSP 在 `server.policy`）。已改正。
+- **主题商店 17.20.9 两处失效**：自有开屏判定 `ad.self.f#M` 迁到 `ad.self.d#f(Context,SplashDto)Z`；试用还原执行体从混淆名 `nd.s` 整类迁到未混淆的 `com.nearme.themespace.resourcemanager.apply.atom.manager.v`，且 `e0()` 变成 4 参。
+- **桌面 17.6.3 多任务隐藏小窗失效**：过滤类混淆名 `jn7` → `lo7`（`b(II,GroupedTaskInfo,ArrayList)Z` 签名未变）。
+
+### 已核验仍然有效（无需改动）
+
+- system_server：WMS `getDisableSecureWindows`/`mDisableSecureWindows`/`refreshSecureSurfaceState`（真机 `dumpsys window` 实测为 `true`）、`policy.PhoneWindowManager#powerPress`、`PowerManagerService#getScreenOffTimeoutLocked`、`AutomaticBrightnessController#calculateAmbientLux`、`FlexibleWindowManagerService`/`FloatHandle*`（均在 **oplus-services.jar**）、`OplusDefaultAppPolicyManager`。
+- 应用侧：metis 全部 `textintent.*`（`checkValidity`/`parseIntent` 未变）、小布输入法 `base.util.f#b/c` + `base.data.o`（形状校验命中）、小布识屏三个类与方法、桌面 `ShortcutDataBuilder`/`COUIPopupListWindowContainer`/`OplusAppFilter`、SystemUI 锁屏两条 padding 与通知图标 8 条通道的方法名、天气三个类与方法、主题商店 `VipUserDto` getter 与 `ThemeTrialExpireReceiver`、软件商店未混淆的 `com.nearme.thor.*`（DexKit 形状已自动定位到 `a.a.a.dz4`/`a.a.a.v05`）。
+- framework：`UxIconPackageManagerExt` 在 **oplus-framework.jar**（不在 framework.jar），构造器 `(PackageManager, Context)` 与 `loadItemIcon(PackageItemInfo, ApplicationInfo, Z)` 签名未变；`loadItemIconWithoutEdit` 是 4 参，代码按 3 参找会落空（仅影响兜底，主路径可用）。
+
+### 排查手法（归档）
+
+- 模块日志只走 LSPosed 框架日志，**不在 logcat** ⇒ LogFox 抓不到，直接读 `/data/adb/lspd/log/modules_*.log`。
+- 「日志显示已挂」不等于生效：必须确认该类在**宿主 APK** 里存在，而不是只被 framework 的同名类满足。
+- `services.jar` / `oplus-services.jar` / `oplus-framework.jar` / `framework.jar` 会被判 `NOT_APK`：复制到可写目录后注入一份最小 APK 的二进制 `AndroidManifest.xml` 即可正常检索。
+
 ## v1.6.2 · 2026-11-29
 
 版本号 1.6.2（192），纯 64 位（arm64-v8a），签名方案 V2 + V3。**修复文件管理「隐藏安全访问提示」在新版宿主上失效，并把定位改成版本通用。**

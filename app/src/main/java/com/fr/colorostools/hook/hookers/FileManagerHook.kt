@@ -131,8 +131,27 @@ internal object FileManagerHook {
      */
     private const val MARK_SHOULD_SHOW = "shouldShowCard="
 
+    /**
+     * 17.14.2 的调用方包名解析方法：`dw3.e(FragmentActivity)String`。
+     *
+     * 这是**最干净的新锚点**。`w35#n(ViewGroup, FragmentActivity, m33)` 是「挂载 + 布局修正」
+     * 一体的方法（不是纯判定），整段跳过会让 top inset 不被重置（列表被顶偏、滑不动）。
+     * 但它内部的判定就一句话：`dw3.e(activity)` 返回空 ⇒ 走「隐藏容器 + 回调高度 0」分支。
+     * 所以只让 `e()` 返回 null，宿主自己就会完成隐藏与 inset 归零，**不需要跳过任何方法体**。
+     *
+     * `e()` 的实现只有「取 callingPackage → 查 ApplicationInfo → 可能改用
+     * `EXTRA_PACKAGE_NAME`」，无任何副作用；全 APK 只有 `w35#n` 调它两次（已 xref 核实）。
+     */
+    private const val CLS_PICKER_PKG = "dw3"
+
+    private const val M_PICKER_PKG = "e"
+
     fun install() {
         val loader = HookEnv.classLoader
+
+        // 第一层（17.14.2+）：判定方法已与挂载/布局合并成 void 方法，旧形状不复存在。
+        // 改为掐「调用方包名」这个纯取值方法，让宿主自己走「隐藏卡片 + 重置 inset」分支。
+        if (hookPickerPackageGate(loader)) return
 
         // 第一层：逐个候选试形状（类存在 ≠ 它是 helper：17.10.0 的 in.d 是卡片 View，没有 l 方法）
         for (name in HELPER_CLASSES) {
@@ -149,6 +168,60 @@ internal object FileManagerHook {
                 "转 DexKit 按 \"$MARK_SHOULD_SHOW\" 指纹定位（后台线程）",
         )
         locateByDexKitAsync()
+    }
+
+    /**
+     * 17.14.2+ 主路径：让 `dw3.e(FragmentActivity)` 返回 null。
+     *
+     * 宿主 `w35#n` 的完整逻辑（反编译实证）：
+     *
+     * ```
+     * String pkg = dw3.e(activity);
+     * boolean show = (activity instanceof PickerActivity) && pkg != null && pkg.length() != 0;
+     * Log("PickerSecureAccessHelper", "shouldShowCard=" + show + " package=" + pkg);
+     * if (!show) {
+     *     container.setVisibility(GONE);   // 隐藏容器
+     *     heightCallback.invoke(0);        // 高度归 0 ⇒ 列表 top inset 重置
+     *     return;
+     * }
+     * ... 建卡片 View 并 addView ...
+     * ```
+     *
+     * 所以只要 `e()` 返回 null，宿主会自己把容器隐藏、把高度回调成 0，
+     * **布局修正代码照常执行**，不会出现「列表被顶偏 / 滑不动」。
+     * 这比「跳过 `n()` 方法体」安全得多：后者会连 inset 重置一起跳掉。
+     *
+     * 返回 true 表示已安装（旧形状路径无需再试）。
+     */
+    private fun hookPickerPackageGate(loader: ClassLoader): Boolean {
+        val cls = Reflect.classOrNull(loader, CLS_PICKER_PKG) ?: return false
+        val method = cls.declaredMethods.firstOrNull {
+            it.name == M_PICKER_PKG &&
+                it.parameterCount == 1 &&
+                it.parameterTypes[0].name == FRAGMENT_ACTIVITY &&
+                it.returnType == String::class.java
+        } ?: return false
+
+        val ok = runCatching {
+            HookEnv.module.hook(method).intercept(object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    if (!hideSecureTip()) return chain.proceed()
+                    val activity = chain.getArg(0)
+                    // 只在文件管理自己的进程里生效（防御：同签名方法被别处复用时不误伤）
+                    val ctx = activity as? Context
+                    if (ctx != null && ctx.packageName != HookEnv.PKG_FILE_MANAGER) return chain.proceed()
+                    // 返回 null ⇒ 宿主判定 show=false ⇒ 隐藏容器 + 高度回调 0（inset 重置）
+                    return null
+                }
+            })
+            LogUtils.anchor(
+                TAG, "install",
+                "已挂 $CLS_PICKER_PKG#$M_PICKER_PKG（返回 null 让宿主走隐藏+inset 重置分支，隐藏安全访问提示=${hideSecureTip()}）",
+            )
+        }.onFailure {
+            LogUtils.w(TAG, "install", "挂 $CLS_PICKER_PKG#$M_PICKER_PKG 失败：${it.javaClass.simpleName}: ${it.message}")
+        }.isSuccess
+        return ok
     }
 
     /**
@@ -243,6 +316,9 @@ internal object FileManagerHook {
         var hits: List<Pair<String, String>> = emptyList()
         var byShape = false
         com.fr.colorostools.utils.DexkitUtils.create(apk) { bridge ->
+            // 必须限定返回 boolean：17.14.2 的 `w35#n(ViewGroup,FragmentActivity,m33)V` 方法体里
+            // 也带同一个指纹串，但它是「挂载 + 布局修正」方法，不是纯判定；
+            // 挂它并跳过方法体会让列表 top inset 不被重置（列表被顶偏、滑不动，已真机回归）。
             hits = bridge.findMethod {
                 matcher {
                     usingStrings(MARK_SHOULD_SHOW)
@@ -321,7 +397,14 @@ internal object FileManagerHook {
         return null
     }
 
-    /** 形状判定：`(FragmentActivity, boolean) -> boolean`，参数类型按**名字**比（见 [FRAGMENT_ACTIVITY] 注释） */
+    /**
+     * 形状判定：`(FragmentActivity, boolean) -> boolean`，参数类型按**名字**比（见 [FRAGMENT_ACTIVITY] 注释）。
+     *
+     * ⚠️ 17.14.2 上的 `w35#n(ViewGroup, FragmentActivity, m33)V` **不是**判定方法：
+     * 它同时承担「是否显示卡片」的判定、卡片 View 的创建/移除，以及列表 top inset 的重置。
+     * 曾经把它纳入本形状并按「跳过方法体」拦截，结果 inset 重置没跑、列表被顶部占位顶偏
+     * 且滑不动（2026-12-10 真机回归）。那个方法不能整段跳过，本形状只认真正的 boolean 判定。
+     */
     private fun looksLikePredicate(m: Method): Boolean =
         m.returnType == Boolean::class.javaPrimitiveType &&
             m.parameterCount == 2 &&

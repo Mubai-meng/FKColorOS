@@ -92,6 +92,9 @@ internal object DesktopThemeIconHook {
     private const val CLS_ICON_CONTROLLER_IMPL =
         "com.oplus.systemui.statusbar.phone.StatusBarIconControllerExImpl"
 
+    /** 展开通知行的图标控件（framework 类），所有通知行图标最终都设到这里 */
+    private const val CLS_CACHING_ICON_VIEW = "com.android.internal.widget.CachingIconView"
+
     /** SystemUI 通知唯一入口：改 `Notification#smallIcon` 源头，覆盖全部界面 */
     private const val CLS_NOTIFICATION_LISTENER = "com.android.systemui.statusbar.NotificationListener"
 
@@ -173,6 +176,17 @@ internal object DesktopThemeIconHook {
     @Volatile
     private var grayTagId = -1
 
+    /**
+     * `R.id.image_icon_tag` 的运行时 id（-1 未探测，0 不存在）。
+     *
+     * 宿主的 `ImageTransformState` 在通知行折叠/展开动画时，读 `mIcon` 的这个 tag 拿
+     * `Notification#getSmallIcon()` 的 Icon 对象来驱动变换。我们只换 drawable、不同步该 tag，
+     * 就会「tag 里是旧 Icon、View 上是新 Drawable」——分组折叠时二者对不上，图标区域错乱
+     * （2026-12-10 真机回归）。换图时必须把同一个 Icon 写回 tag。
+     */
+    @Volatile
+    private var imageIconTagId = -1
+
     private val firstHitLogged = AtomicBoolean(false)
 
     /** 源头通道的首个命中（只打一次，避免 onNotificationPosted 高频刷日志） */
@@ -193,6 +207,8 @@ internal object DesktopThemeIconHook {
         // 顺序有讲究：先装源头（覆盖面最大），再装状态栏精确渲染、通知行、着色修正
         channels += hookNotificationSource()
         channels += hookStatusBarIconView()
+        channels += hookStatusBarIconDrawable()
+        channels += hookCachingIconView()
         channels += hookHeaderIcon()
         channels += hookHeaderResolveViews()
         channels += hookHeaderIconColor()
@@ -507,6 +523,10 @@ internal object DesktopThemeIconHook {
         ) {
             runCatching { current.clearColorFilter() }
             runCatching { iconView.clearColorFilter() }
+            // 短路也必须把 image_icon_tag 补齐：宿主每次 `proxyOnContentUpdated` 都会重写它，
+            // 而折叠动画靠 `ImageTransformState.sameAs` 比这个 tag 里的 Icon。
+            // 只清滤镜不同步 tag，折叠时仍会因 tag 为空/过期而判定「不同源」。
+            syncImageIconTag(iconView, wrapper, row)
             return
         }
 
@@ -524,8 +544,26 @@ internal object DesktopThemeIconHook {
         )
         diag("header", pkg) { "$pkg -> ${if (bitmap != null) "${bitmap.width}px 命中" else "未取到主题图标"}" }
         if (bitmap == null) return
-        iconView.clearColorFilter()
-        iconView.setImageDrawable(ThemeIconDrawable(context.resources, bitmap, stampOf(context)))
+        applyThemeIcon(iconView, bitmap, stampOf(context), sbn)
+    }
+
+    /**
+     * 只同步 `image_icon_tag`，不换图。
+     *
+     * 短路路径专用：图已经铺对了，但宿主每轮 `proxyOnContentUpdated` 都会重写这个 tag，
+     * 而折叠/展开动画靠 `ImageTransformState#sameAs` 比它。
+     * 取不到 sbn 时不动（保留宿主自己写的那一份，总比置空好）。
+     */
+    private fun syncImageIconTag(iconView: ImageView, wrapper: Any?, row: Any?) {
+        val tagId = imageIconTag(iconView.context)
+        if (tagId == 0) return
+        runCatching {
+            val rowObj = row ?: Reflect.getField(wrapper, "mRow") ?: return@runCatching
+            val entry = Reflect.callDeep(rowObj, "getEntry") ?: return@runCatching
+            val sbn = Reflect.callDeep(entry, "getSbn") as? StatusBarNotification ?: return@runCatching
+            val icon = sbn.notification?.smallIcon ?: return@runCatching
+            iconView.setTag(tagId, icon)
+        }
     }
 
     /**
@@ -621,8 +659,14 @@ internal object DesktopThemeIconHook {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     val result = chain.proceed()
                     if (enabled()) {
+                        val base = Reflect.callDeep(chain.thisObject, "getBase")
                         runCatching {
-                            applyHeaderIcon(Reflect.callDeep(chain.thisObject, "getBase"))
+                            applyHeaderIcon(base)
+                            // 折叠态：子行重排时 `onContentUpdated` 不一定再回调，
+                            // 但 `updateIconColor` 会（每次布局/颜色重算都走）。
+                            // 这里把整行所有 CachingIconView 一起补一遍，覆盖折叠/展开/锁屏。
+                            val row = base?.let { Reflect.getField(it, "mRow") }
+                            if (row != null) applyRowIcons(row)
                         }.onFailure {
                             LogUtils.w(TAG, "header", "着色还原失败：${it.javaClass.simpleName}: ${it.message}")
                         }
@@ -630,7 +674,7 @@ internal object DesktopThemeIconHook {
                     return result
                 }
             })
-            installNote("已挂 $CLS_HEADER_WRAPPER_EX#updateIconColor（header 着色还原）")
+            installNote("已挂 $CLS_HEADER_WRAPPER_EX#updateIconColor（header 着色还原 + 折叠态补图）")
         }.onFailure {
             LogUtils.w(TAG, "install", "挂 updateIconColor 失败：${it.javaClass.simpleName}: ${it.message}")
             return ""
@@ -731,8 +775,7 @@ internal object DesktopThemeIconHook {
             // 每个 View 一份独立 Drawable 实例（位图仍共享，零额外内存）：宿主会给
             // 各视图的 drawable 分别打颜色滤镜，共享一个实例会互相污染。
             runCatching {
-                iconView.clearColorFilter()
-                iconView.setImageDrawable(ThemeIconDrawable(context.resources, bitmap, stamp))
+                applyThemeIcon(iconView, bitmap, stamp, sbn)
                 applied = true
             }
         }
@@ -867,8 +910,7 @@ internal object DesktopThemeIconHook {
         ) ?: return
         diag("capsule", pkg) { "$pkg -> ${bitmap.width}px 命中" }
         runCatching {
-            iconView.clearColorFilter()
-            iconView.setImageDrawable(ThemeIconDrawable(context.resources, bitmap, stampOf(context)))
+            applyThemeIcon(iconView, bitmap, stampOf(context))
         }
     }
 
@@ -993,6 +1035,179 @@ internal object DesktopThemeIconHook {
     }
 
     // ------------------------------------------------------------------ 钩子 2
+
+    /**
+     * 防重入：本通道自己调 `setImageDrawable` 时不能再被自己拦到
+     */
+    private val inCachingIconSet = ThreadLocal.withInitial { false }
+
+    /**
+     * `com.android.internal.widget.CachingIconView#setImageDrawable(Drawable)`
+     *
+     * ## 为什么需要这条兜底
+     *
+     * 通知行的图标控件就是 `CachingIconView`（framework 类，SystemUI 进程可见），
+     * 不论折叠态子行、展开态、悬浮态还是锁屏行，最终都调这个方法把图设上去。
+     * 前几轮分别挂了 `onContentUpdated` / `resolveHeaderViews` / `updateIconColor`，
+     * 但它们只在特定时机回调 —— **分组折叠/展开时那一次重设不一定经过它们**，
+     * 于是图被宿主写回原始图标（表现为折叠后变方）。
+     *
+     * 挂在这里等于包住所有路径的最终出口：只要有人在通知行上设图，
+     * 就换成当前主题的圆角图。拿不到对应包（例如不是通知图标）就原样放行。
+     */
+    private fun hookCachingIconView(): String {
+        val cls = Reflect.classOrNull(HookEnv.classLoader, CLS_CACHING_ICON_VIEW)
+        if (cls == null) {
+            LogUtils.i(TAG, "install", "$CLS_CACHING_ICON_VIEW 不可用，折叠态兜底通道跳过")
+            return ""
+        }
+        val method = Reflect.findMethodByShape(
+            cls = cls,
+            name = "setImageDrawable",
+            expect = listOf(Drawable::class.java),
+            returnType = java.lang.Void.TYPE,
+        )
+        if (method == null) {
+            LogUtils.w(TAG, "install", "CachingIconView#setImageDrawable 未命中，折叠态兜底通道跳过")
+            return ""
+        }
+        runCatching {
+            HookEnv.module.hook(method).intercept(object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    if (!enabled() || inCachingIconSet.get()) return chain.proceed()
+                    // 已经是我们的图，直接放行（避免反复取图）
+                    if (chain.getArg(0) is ThemeIconDrawable) return chain.proceed()
+                    val view = chain.thisObject as? ImageView ?: return chain.proceed()
+                    val pkg = packageOfIconView(view) ?: return chain.proceed()
+                    val context = view.context
+                    return runCatching {
+                        val bitmap = DesktopThemeIconProvider.resolve(
+                            context = context,
+                            pkg = pkg,
+                            userId = 0,
+                            sizePx = headerIconPx(context),
+                        ) ?: return@runCatching chain.proceed()
+                        val drawable = ThemeIconDrawable(
+                            context.resources, bitmap, stampOf(context),
+                        )
+                        diag("cachingIcon", pkg) { "$pkg -> 折叠/行图标已换圆角图" }
+                        inCachingIconSet.set(true)
+                        try {
+                            return chain.proceed(arrayOf<Any?>(drawable))
+                        } finally {
+                            inCachingIconSet.set(false)
+                        }
+                    }.getOrElse { chain.proceed() }
+                }
+            })
+            installNote("已挂 $CLS_CACHING_ICON_VIEW#setImageDrawable（折叠/行图标兜底）")
+        }.onFailure {
+            LogUtils.w(TAG, "install", "挂 CachingIconView 失败：${it.javaClass.simpleName}: ${it.message}")
+            return ""
+        }
+        return "行图标兜底"
+    }
+
+    /**
+     * 从图标 View 反查它属于哪个通知包。
+     *
+     * `CachingIconView` 自己不持有包名，要沿视图树往上找到通知行，
+     * 再读它的 `mNotification` / `mEntry`。找不到就返回 null（不换图）。
+     */
+    private fun packageOfIconView(view: View): String? {
+        var node: View? = view
+        var depth = 0
+        while (node != null && depth < 12) {
+            val sbn = Reflect.getField(node, "mNotification") as? StatusBarNotification
+            if (sbn?.packageName != null) return sbn.packageName
+            val entry = runCatching { Reflect.callDeep(node, "getEntry") }.getOrNull()
+            val entrySbn = entry?.let { Reflect.callDeep(it, "getSbn") } as? StatusBarNotification
+            if (entrySbn?.packageName != null) return entrySbn.packageName
+            node = (node.parent as? View)
+            depth++
+        }
+        return null
+    }
+
+    /**
+     * `StatusBarIconControllerExImpl#updateStatusBarIconDrawable(StatusBarIconView, StatusBarNotification, StatusBarIcon, boolean): boolean`
+     *
+     * ## 这就是「图标瞬间正常、随即变方」的根因
+     *
+     * 宿主 `StatusBarIconView#updateDrawable(boolean)` 的逻辑（反编译实证）：
+     *
+     * ```java
+     * if (OplusStatusBarIconControllerEx.updateStatusBarIconDrawable(this, mNotification, mIcon, withClear)) {
+     *     return true;   // ← 直接返回，根本不调 getIcon
+     * }
+     * return updateDrawable(null, withClear);
+     * ```
+     *
+     * 而 `updateStatusBarIconDrawable` 内部：
+     * - `preloadedIcon != null` → return false（交回 `getIcon`，我们的图生效）；
+     * - 否则 → `launch { ... SharedIconManager#getSharedStatusBarIcon ... iconView.updateDrawable(d, w) }`
+     *   异步加载**原始图标**并覆盖，然后 return true。
+     *
+     * 时序：首帧我们写了 `preloadedIcon` ⇒ 走 false ⇒ 圆角图显示（"瞬间正常"）；
+     * 随后宿主重设图标、`preloadedIcon` 被清 ⇒ 走 true ⇒ 协程把原图盖上去（"变方"）。
+     *
+     * 修法：命中时**自己铺圆角图并返回 true**，把宿主的异步覆盖整条短路。
+     */
+    private fun hookStatusBarIconDrawable(): String {
+        val cls = Reflect.classOrNull(HookEnv.classLoader, CLS_ICON_CONTROLLER_IMPL)
+        if (cls == null) {
+            LogUtils.w(TAG, "install", "$CLS_ICON_CONTROLLER_IMPL 不存在，状态栏 drawable 接管通道跳过")
+            return ""
+        }
+        val method = Reflect.findMethodByShape(
+            cls = cls,
+            name = "updateStatusBarIconDrawable",
+            expect = listOf(null, null, null, java.lang.Boolean.TYPE),
+            returnType = java.lang.Boolean.TYPE,
+        )
+        if (method == null) {
+            LogUtils.w(TAG, "install", "updateStatusBarIconDrawable 未命中，状态栏 drawable 接管通道跳过")
+            return ""
+        }
+        runCatching {
+            HookEnv.module.hook(method).intercept(object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    if (!enabled()) return chain.proceed()
+                    return runCatching {
+                        val view = chain.getArg(0) as? ImageView ?: return@runCatching chain.proceed()
+                        val sbn = chain.getArg(1) as? StatusBarNotification
+                            ?: return@runCatching chain.proceed()
+                        val withClear = chain.getArg(3) as? Boolean ?: false
+                        val context = view.context
+                        val pkg = sbn.packageName ?: return@runCatching chain.proceed()
+                        // 用户头像类小图不换（会把人脸换成应用图标）
+                        val bitmap = DesktopThemeIconProvider.resolve(
+                            context = context,
+                            pkg = pkg,
+                            userId = normalizeUserId(sbn.userId),
+                            sizePx = iconSizePx(context, view),
+                        ) ?: return@runCatching chain.proceed()
+                        val drawable = ThemeIconDrawable(
+                            context.resources, bitmap, stampOf(context),
+                        )
+                        // 直接把图装到 View 上（与宿主协程的落点同一个方法）
+                        Reflect.callDeep(view, "updateDrawable", drawable, withClear)
+                        diag("sbDrawable", pkg) { "$pkg -> 已接管状态栏 drawable（${bitmap.width}px）" }
+                        // true = 告诉宿主「已处理」，它的异步协程不会再起
+                        true
+                    }.getOrElse {
+                        LogUtils.w(TAG, "sbDrawable", "接管失败：${it.javaClass.simpleName}: ${it.message}")
+                        chain.proceed()
+                    }
+                }
+            })
+            installNote("已挂 $CLS_ICON_CONTROLLER_IMPL#updateStatusBarIconDrawable（状态栏 drawable 接管）")
+        }.onFailure {
+            LogUtils.w(TAG, "install", "挂 updateStatusBarIconDrawable 失败：${it.javaClass.simpleName}: ${it.message}")
+            return ""
+        }
+        return "状态栏接管"
+    }
 
     /**
      * `StatusBarIconControllerExImpl#updateStatusBarIconGrayScale(Drawable, StatusBarIconView, StatusBarNotification): void`
@@ -1188,6 +1403,51 @@ internal object DesktopThemeIconHook {
 
     /** `StatusBarNotification#getUserId()` 在无显式用户时返回 USER_NULL(-1)，按主用户处理 */
     private fun normalizeUserId(raw: Int): Int = if (raw >= 0) raw else 0
+
+    /** `R.id.image_icon_tag`（`com.android.systemui` 的 id），进程内只查一次 */
+    private fun imageIconTag(context: Context): Int {
+        val cached = imageIconTagId
+        if (cached >= 0) return cached
+        val id = runCatching {
+            context.resources.getIdentifier("image_icon_tag", "id", "com.android.systemui")
+        }.getOrDefault(0)
+        imageIconTagId = id
+        return id
+    }
+
+    /**
+     * 给通知行 / 锁屏卡片 / 胶囊的图标 View 换成本模块的主题图标。
+     *
+     * ## 为什么必须同步 `image_icon_tag`
+     *
+     * 宿主 `ImageTransformState#initFrom` 把这个 tag 读成 `mIcon`，`sameAs()` 再拿它做
+     * `Icon.sameAs` 判等，决定「折叠/展开时能否复用同一 View 做变换动画」。
+     * tag 为空或不一致时 `sameAs` 恒 false ⇒ 宿主判定两个状态不同源，
+     * 强制走 crossfade 重建，表现为**分组折叠瞬间图标区域异常**。
+     *
+     * 这里写的 Icon 由**同一张 bitmap** 生成，同一通知各子视图拿到的 `sameAs` 为 true，
+     * 与宿主自己的语义一致（它原本写的也是同一个 `Notification#getSmallIcon()`）。
+     * 拿不到 sbn 时退而清掉 tag（置 null）—— 宁可判「不同源」，也不留过期 Icon。
+     */
+    private fun applyThemeIcon(
+        iconView: ImageView,
+        bitmap: Bitmap,
+        stamp: Long,
+        sbn: StatusBarNotification? = null,
+    ) {
+        val context = iconView.context
+        iconView.clearColorFilter()
+        // 清掉宿主那个固定 8dp 圆角的 background（`updateIconRoundness` 无条件设置）：
+        // 我们的位图已经按桌面「圆角大小」切好了，再叠一层固定圆角会变成圆角套圆角，
+        // 且宿主的 background 只在部分状态被重设，折叠前后形状会不一致。
+        runCatching { iconView.background = null }
+        iconView.setImageDrawable(ThemeIconDrawable(context.resources, bitmap, stamp))
+        val tagId = imageIconTag(context)
+        if (tagId != 0) {
+            val icon = sbn?.notification?.smallIcon
+            runCatching { iconView.setTag(tagId, icon) }
+        }
+    }
 }
 
 /**

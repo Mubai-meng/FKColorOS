@@ -75,12 +75,13 @@ internal object FloatWindowRecentsHook {
     // ---------------------------------------------------------- launcher 侧
     /**
      * 多任务过滤类候选（混淆名随 OTA 漂移，按新到旧排列）：
-     * - 17.5.4 = **`jn7`**（日志 tag `OplusRecentTasksFilter`）：方法
-     *   `b(int,int,GroupedTaskInfo,ArrayList)Z`（484 opcode，synchronized），返回 true = 移除卡片；
-     *   调用方 `com.android.quickstep.e#i`（多任务列表装载）与 `pn7#i`。
+     * - 17.6.3 = **`lo7`**（日志 tag `OplusRecentTasksFilter`）：方法
+     *   `b(II,GroupedTaskInfo,ArrayList)Z`（484 opcode，synchronized），返回 true = 移除卡片；
+     * - 17.5.4 = `jn7`（同类同签名，只换了类名）；
      * - 17.3.12 = `ko.a#d(...)`；更早版本用语义名 `OplusRecentTasksFilter`。
      */
     private val CLS_RECENT_FILTERS = listOf(
+        "lo7",
         "jn7",
         "ko.a",
         "com.oplus.quickstep.data.OplusRecentTasksFilter",

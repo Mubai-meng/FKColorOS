@@ -61,7 +61,15 @@ object UsbDebugHook {
     private const val TAG = "UsbDebugHook"
 
     private const val CLS_ADB_SERVICE = "com.android.server.adb.AdbService"
-    private const val CLS_PWM = "com.android.server.wm.PhoneWindowManager"
+
+    /**
+     * 兜底锚点：AOSP 的 `PhoneWindowManager` 在 `server.policy`，不在 `server.wm`。
+     *
+     * 早期写成 `com.android.server.wm.PhoneWindowManager`，该全限定名在任何版本都不存在，
+     * 于是「AdbService 构造失败 → 退回 PWM#init 取 Context」这条兜底从未生效（只会在
+     * hookPwmInit 里打一条 E）。17.0.2.301 已实测：`policy.PhoneWindowManager` 存在、`wm` 下无此类。
+     */
+    private const val CLS_PWM = "com.android.server.policy.PhoneWindowManager"
 
     /** 接收器只注册一次（AdbService 构造理论上单次，PWM#init 会走多个重载） */
     private val receiverRegistered = AtomicBoolean(false)

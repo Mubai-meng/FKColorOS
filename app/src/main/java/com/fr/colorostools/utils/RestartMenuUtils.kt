@@ -620,7 +620,16 @@ object RestartMenuUtils {
     }
 
     /**
-     * 优化多个应用，动态更新进度信息
+     * 优化多个应用，动态更新进度信息。
+     *
+     * ## 为什么改成 shell（2026-12-10）
+     *
+     * 旧实现靠 `IPackageServiceController#performDexOptMode`，但该 AIDL
+     * **在本项目里没有任何宿主侧实现**（全仓库只有调用方，`runOptimize` 又传 `controller = null`）
+     * ⇒ `controller?.performDexOptMode(pack) == true` 恒为 false ⇒ **所有应用都报优化失败**。
+     *
+     * 改为直接走 root shell 的 `cmd package compile`（与系统 PackageManagerService 的
+     * dexopt 同一条路径），不依赖 AIDL；`controller` 保留为非空时才使用的备用通道。
      */
     private suspend fun optimizeApps(
         controller: IPackageServiceController?,
@@ -635,8 +644,10 @@ object RestartMenuUtils {
                     onProgress("$name (${index + 1}/${scopes.size})")
                 }
                 val success = try {
-                    controller?.clearApplicationProfileData(pack)
-                    controller?.performDexOptMode(pack) == true
+                    controller?.let {
+                        it.clearApplicationProfileData(pack)
+                        it.performDexOptMode(pack)
+                    } ?: dexOptByShell(pack)
                 } catch (e: RemoteException) {
                     LogUtils.e("performAllScopeDex", pack, e.toString(), true)
                     false
@@ -650,5 +661,28 @@ object RestartMenuUtils {
             }
         }
         return failedApps
+    }
+
+    /**
+     * 用 root shell 对单个包做 dexopt。
+     *
+     * `cmd package compile -m speed -f <pkg>` 是系统自己的 dexopt 入口
+     * （`speed` = AOT 全量编译，与旧实现的 `performDexOptMode` 语义一致）。
+     *
+     * 判据用 **退出码**（`; echo EXIT:$?`）而不是靠输出里有没有 "Error"：
+     * dexopt 成功时也可能在 stdout 里带无关警告，而失败时未必打 "Error"。
+     * 任何异常一律 false（保持原语义）。
+     */
+    private fun dexOptByShell(pack: String): Boolean = runCatching {
+        val out = ShellUtils.fastCmd("cmd package compile -m speed -f $pack; echo EXIT:\$?")
+        val code = out.lineSequence()
+            .firstOrNull { it.startsWith("EXIT:") }
+            ?.removePrefix("EXIT:")
+            ?.trim()
+            ?.toIntOrNull()
+        code == 0
+    }.getOrElse {
+        LogUtils.e("performAllScopeDex", pack, "shell dexopt 异常：${it.javaClass.simpleName}: ${it.message}", true)
+        false
     }
 }
