@@ -9,6 +9,7 @@ import com.fr.colorostools.utils.LogUtils
 import io.github.libxposed.api.XposedInterface
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -175,7 +176,7 @@ internal object MarketDownloadDecoupleHook {
         val experiment = Reflect.classOrNull(loader, CLS_EXPERIMENT)
 
         val setMax = methodOf(client, M_CLIENT_SET_MAX, listOf(INT)) ?: return null
-        val setter = queueIface?.let { methodOf(it, M_QUEUE_SET_MAX, listOf(INT)) } ?: return null
+        val setter = concreteOverride(queueImpl, queueIface, M_QUEUE_SET_MAX, listOf(INT)) ?: return null
 
         return Resolved(
             client = client,
@@ -183,7 +184,7 @@ internal object MarketDownloadDecoupleHook {
             clientLater = methodOf(client, M_CLIENT_LATER, listOf(client, INT)),
             queueIface = queueIface,
             queueImpl = queueImpl,
-            queueGetter = methodOf(queueIface, M_QUEUE_GET_MAX, emptyList()),
+            queueGetter = concreteOverride(queueImpl, queueIface, M_QUEUE_GET_MAX, emptyList(), required = false),
             queueSetter = setter,
             capField = F_QUEUE_CAP,
             clientQueueField = F_CLIENT_QUEUE,
@@ -274,13 +275,12 @@ internal object MarketDownloadDecoupleHook {
             return null
         }
         val queueIface = queueField.type
-        val setter = queueIface.declaredMethods.firstOrNull {
+        val ifaceSetter = queueIface.declaredMethods.firstOrNull {
             it.parameterTypes.size == 1 && it.parameterTypes[0] == INT && it.returnType == Void.TYPE
-        }?.apply { isAccessible = true }
-            ?: run {
-                LogUtils.w(TAG, "locate", "队列接口 ${queueIface.name} 里找不到 (int)V setter")
-                return null
-            }
+        } ?: run {
+            LogUtils.w(TAG, "locate", "队列接口 ${queueIface.name} 里找不到 (int)V setter")
+            return null
+        }
 
         // 队列实现类 + 唯一 int 字段
         var implName: String? = null
@@ -294,6 +294,9 @@ internal object MarketDownloadDecoupleHook {
         if (capField == null) {
             LogUtils.w(TAG, "locate", "队列实现 ${queueImpl?.name} 里找不到唯一 int 字段，字段直写将跳过")
         }
+        // 接口方法只是抽象声明，hook 它不会被执行；必须挂实现类里的具体重写
+        val setter = concreteOverride(queueImpl, queueIface, ifaceSetter.name, listOf(INT))
+            ?: return null
 
         val experiment = experimentName?.let { Reflect.classOrNull(loader, it) }
 
@@ -350,7 +353,12 @@ internal object MarketDownloadDecoupleHook {
                     override fun intercept(chain: XposedInterface.Chain): Any? = onQueueSetMax(chain, r)
                 })
                 ok++
-            }.onFailure { LogUtils.w(TAG, "install", "挂队列 setter 失败：${it.message}") }
+            }.onFailure {
+                LogUtils.e(
+                    TAG, "install",
+                    "挂队列 setter ${r.queueImpl.name}#${r.queueSetter.name} 失败：${it.javaClass.simpleName}: ${it.message}",
+                )
+            }
         }
 
         // ④ 队列 getter：兜一条「有人不信字段、直接返回常数」的路径（DexKit 分支可能没有）
@@ -683,6 +691,45 @@ internal object MarketDownloadDecoupleHook {
             m.name == name && m.parameterTypes.size == params.size &&
                 params.withIndex().all { (i, want) -> want == null || m.parameterTypes[i] == want }
         }?.apply { isAccessible = true }
+    }
+
+    /**
+     * 取**实现类**上的具体重写方法，而不是接口上的抽象声明。
+     *
+     * LSPosed 拒绝 hook 抽象方法（`Cannot hook abstract methods`）：接口方法在 DEX 里
+     * 没有方法体，hook 上去也不会被执行 —— 真正被调用的是实现类里的重写。
+     * 所以定位一律以实现类为准，接口只用来推导名字与签名。
+     *
+     * 实现类上找不到时（方法定义在更上层的基类里）再沿父类链找，仍然只接受具体方法。
+     *
+     * @param required 传 false 表示该通道可选（如 getter 只是兜底路径），缺失不算降级、不打 WARN。
+     */
+    private fun concreteOverride(
+        impl: Class<*>?,
+        iface: Class<*>?,
+        name: String,
+        params: List<Class<*>?>,
+        required: Boolean = true,
+    ): Method? {
+        fun pick(c: Class<*>?): Method? = c?.declaredMethods?.firstOrNull { m ->
+            m.name == name && m.parameterTypes.size == params.size &&
+                params.withIndex().all { (i, want) -> want == null || m.parameterTypes[i] == want } &&
+                !Modifier.isAbstract(m.modifiers)
+        }?.apply { isAccessible = true }
+
+        var c: Class<*>? = impl
+        while (c != null && c != Any::class.java) {
+            pick(c)?.let { return it }
+            c = c.superclass
+        }
+        // 接口上只有抽象声明，落到这里说明实现类没重写 —— 宁可报错也不要 hook 个空壳
+        if (required) {
+            LogUtils.w(
+                TAG, "locate",
+                "实现类 ${impl?.name ?: "null"} 里找不到 $name 的具体重写（接口 ${iface?.name}），该通道跳过",
+            )
+        }
+        return null
     }
 
     /** 一次定位的结果：L1 与 L3 共用同一套装配代码 */

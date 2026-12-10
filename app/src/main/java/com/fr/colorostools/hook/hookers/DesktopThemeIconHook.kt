@@ -1353,14 +1353,13 @@ internal object DesktopThemeIconHook {
     private fun diagAvailable(): Boolean = diagSent.get() <= DIAG_TOTAL_LIMIT
 
     /**
-     * 结论性日志（**不计入**诊断上限，WARN 级 + 强制输出）。
-
+     * 结论性日志（**不计入**诊断上限，INFO 级 + 强制输出）。
+     *
      * 只用于「本功能已经装上 / 已经命中」这类单次事件：量是常数级的，
      * 且正是排查「模块有没有注入」时要看到的那几条，所以不受总量约束。
      *
-     * **级别是 WARN 而不是 ERROR**：这些是正常路径的里程碑（装上了 / 首个命中），
-     * 不是故障。用 ERROR 会让 LSPosed 日志页把正常状态显示成红色错误，
-     * 真故障反而被淹。走 [LogUtils.anchor] 保证「详细日志」关着也可见。
+     * 走 [LogUtils.anchor] 保证「详细日志」关着也可见；级别是 INFO，
+     * 因为这是正常路径的里程碑（装上了 / 首个命中），不是降级也不是故障。
      */
     private fun note(method: String, msg: String) {
         LogUtils.anchor(TAG, method, msg)

@@ -908,9 +908,14 @@ internal object DesktopThemeIconProvider {
     /** 圆角诊断日志上限：只用来确认首次适配是否生效，不需要长期输出 */
     private val roundedDiagCount = java.util.concurrent.atomic.AtomicInteger(0)
 
+    /**
+     * 圆角适配诊断：确认首次适配生效的采样信息，属正常路径，用 INFO。
+     * 不跟随详细日志开关（`force`）—— 额度只有 [ROUNDED_DIAG_LIMIT] 条，
+     * 重启一次就能看到本次适配的圆角换算与平滑路径来源。
+     */
     private fun diagRounded(msg: String) {
         if (roundedDiagCount.incrementAndGet() <= ROUNDED_DIAG_LIMIT) {
-            LogUtils.w(TAG, "rounded", msg)
+            LogUtils.i(TAG, "rounded", msg, force = true)
         }
     }
 

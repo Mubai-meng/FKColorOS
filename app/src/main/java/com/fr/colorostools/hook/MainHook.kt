@@ -181,7 +181,7 @@ class MainHook : XposedModule() {
         //  - 通知图标改为桌面当前主题图标：StatusBarIconView#getIcon 单点替换 +
         //    灰度判定修正，见 DesktopThemeIconHook 类文档
         if (pkg == HookEnv.PKG_SYSTEMUI) {
-            // 锚点级别（WARN + force）：详细日志关着也一定输出，且不再把日志页刷成红色 ERROR。
+            // 锚点级别（INFO + force）：详细日志关着也一定输出，且不占用 ERROR / WARN 的告警位。
             // 这是判断「模块到底有没有被注入 SystemUI 进程」最直接的依据。
             LogUtils.anchor(TAG, via, "系统界面宿主命中（$pkg），安装锁屏通知偏移 + 桌面主题图标 Hooker")
             KeyguardNotificationOffsetHook.install()
