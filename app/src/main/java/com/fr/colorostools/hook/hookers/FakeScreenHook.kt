@@ -10,6 +10,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.KeyEvent
 import com.fr.colorostools.hook.FakeScreenConst
 import com.fr.colorostools.hook.HookEnv
 import com.fr.colorostools.ref.Reflect
@@ -130,7 +131,7 @@ import java.util.concurrent.atomic.AtomicLong
  * 说明系统正在接管屏幕，我们就清标记、**不跟系统抢屏**。
  * 这一个钩子替代了更早版本的三个（`finishedGoingToSleep` / `screenTurnedOff` / `screenTurnedOn`）。
  *
- * ### 5.3 来电 / 闹钟：按用户要求**不**自动点亮
+ * ### 5.3 来电 / 闹钟：不自动点亮，按电源键只亮屏不挂断
  *
  * 更早版本 hook 了 `startedWakingUp` / `goToSleep` 强行退出假熄屏，本版**移除**：
  *
@@ -138,7 +139,15 @@ import java.util.concurrent.atomic.AtomicLong
  * - 这两个钩子在「正常锁屏」时也会触发，属于**误伤面**，去掉更安全；
  * - 要看屏幕时按电源键即可（翻转语义），行为可预期。
  *
- * 唯一副作用：来电时屏幕黑着、铃声照常响，按电源键即可看到来电界面。
+ * 但 ColorOS 的电源键通话逻辑在 `PWM#interceptPowerKeyDown` 里**早于** `powerPress`：
+ * `mPhoneWindowManagerExt.getInputExtension().interceptPowerKeyForTelephone(event, interactive)`
+ * → `InputPolicy#interceptPowerKeyForTelephone` → `StrategyPowerKeyEndCall#interceptPowerKeyForTelephone`，
+ * 响铃时 `silenceRinger()`、通话时按设置 `endCall()`，返回 true 还会把 `mPowerKeyHandled` 置真
+ * ⇒ `SingleKeyGestureDetector.reset()` ⇒ 根本走不到 `powerPress`，屏幕就不会亮。
+ *
+ * 所以本版在 `InputPolicy#interceptPowerKeyForTelephone` 前拦截：**假熄屏中**且响铃/通话时，
+ * 只调用 [applyDisplayPower] 点亮屏幕并返回 true（跳过静音/挂断、手势复位、不触发 `powerPress`）；
+ * 屏幕已亮时完全放行原生逻辑。`onPowerPress` 对响铃/通话状态也做兜底：不参与假熄屏翻转。
  *
  * ## 六、屏幕超时：改为 hook 返回值，不写用户设置
  *
@@ -166,6 +175,15 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * 每处独立 `runCatching`；取不到 token / 反射失败只记日志并**原样放行**
  * （退化为原生电源键），绝不让 system_server 崩或卡。
+ *
+ * ## 八、来电电源键拦截（ColorOS 实测链路）
+ *
+ * `oplus-services.jar` 反编译实证：
+ * `PWM#interceptPowerKeyDown` → `getInputExtension().interceptPowerKeyForTelephone(event, interactive)`
+ * → `InputPolicy#interceptPowerKeyForTelephone` → `StrategyPowerKeyEndCall#interceptPowerKeyForTelephone`。
+ * 该链路早于 `powerPress`，返回 true 会把 `mPowerKeyHandled` 置真并复位手势检测器。
+ * 故在 `InputPolicy#interceptPowerKeyForTelephone` 前拦截：假熄屏中且响铃/通话时，
+ * 只点亮屏幕并返回 true，跳过静音/挂断，也避免同一次按键再进入 `powerPress`。
  */
 internal object FakeScreenHook {
 
@@ -182,6 +200,9 @@ internal object FakeScreenHook {
 
     /** 电源管理服务（超时计算的唯一入口） */
     private const val CLS_PMS = "com.android.server.power.PowerManagerService"
+
+    /** ColorOS 输入策略（电源键通话处理入口，位于 oplus-services.jar） */
+    private const val CLS_INPUT_POLICY = "com.android.server.policy.InputPolicy"
 
     /** 主线程 Handler（`PWM` 本身跑在主线程，投递到此保证与系统同序） */
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
@@ -269,6 +290,7 @@ internal object FakeScreenHook {
         val okMulti = hookOnMultiPress()
         val okSync = hookDisplayPowerState()
         val okTimeout = hookScreenTimeout()
+        val okCall = hookCallPowerKey()
 
         // powerPress 是执行点、onMultiPress 是判别点，缺一都会误熄屏。
         // 另两个是健壮性钩子：缺了功能仍可用，只是自愈 / 超时保护退化。
@@ -282,7 +304,8 @@ internal object FakeScreenHook {
             LogUtils.i(
                 TAG, "install",
                 "熄屏挂机已装：init=${inits.size} 个、powerPress ✓、onMultiPress ✓、" +
-                    "状态同步 ${if (okSync) "✓" else "✗"}、超时保护 ${if (okTimeout) "✓" else "✗"}" +
+                    "状态同步 ${if (okSync) "✓" else "✗"}、超时保护 ${if (okTimeout) "✓" else "✗"}、" +
+                    "来电电源键 ${if (okCall) "✓" else "✗"}" +
                     "（待命态在 init 后从 Settings.Global 读回）",
             )
         }
@@ -391,6 +414,61 @@ internal object FakeScreenHook {
             true
         }.getOrElse {
             LogUtils.e(TAG, "hookOnMultiPress", "挂载失败：${it.javaClass.simpleName}: ${it.message}")
+            false
+        }
+    }
+
+    /**
+     * hook `InputPolicy#interceptPowerKeyForTelephone(KeyEvent, boolean): boolean` —— 来电电源键拦截。
+     *
+     * 本机 `oplus-services.jar` 反编译实证调用链：
+     * ```
+     * PWM#interceptPowerKeyDown(KeyEvent, boolean, boolean)
+     *   → mPhoneWindowManagerExt.getInputExtension().interceptPowerKeyForTelephone(event, interactive)
+     *   → InputPolicy#interceptPowerKeyForTelephone(KeyEvent, boolean)Z
+     *   → StrategyPowerKeyEndCall#interceptPowerKeyForTelephone(KeyEvent, boolean)Z
+     * ```
+     * 后者在响铃时调用 `silenceRinger()`、通话时按设置调用 `endCall()`，返回 true 会让
+     * `PWM#interceptPowerKeyDown` 把 `mPowerKeyHandled` 置真并 `SingleKeyGestureDetector.reset()`，
+     * 手势不再走到 `powerPress` ⇒ 假熄屏下屏幕不亮、来电还被静音/挂断。
+     *
+     * 因此这里在入口拦截：假熄屏中且响铃/通话时只点亮屏幕并返回 true（跳过后面的原生静音/挂断），
+     * 同时借用返回 true 让手势复位，避免同一次按键再触发 `powerPress` 把屏幕切回假熄屏。
+     */
+    private fun hookCallPowerKey(): Boolean {
+        val cls = Reflect.classOrNull(HookEnv.classLoader, CLS_INPUT_POLICY)
+        if (cls == null) {
+            LogUtils.w(TAG, "hookCallPowerKey", "$CLS_INPUT_POLICY 不存在，来电时按电源键仍可能挂断")
+            return false
+        }
+        val target = Reflect.findMethodByShape(
+            cls,
+            "interceptPowerKeyForTelephone",
+            listOf(KeyEvent::class.java, Boolean::class.javaPrimitiveType),
+            Boolean::class.javaPrimitiveType,
+        )
+        if (target == null) {
+            LogUtils.w(TAG, "hookCallPowerKey", "找不到 interceptPowerKeyForTelephone(KeyEvent, boolean)，跳过")
+            return false
+        }
+        return runCatching {
+            HookEnv.module.hook(target).intercept(object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    if (isArmed() && fakeOffActive.get() && isRingingOrInCall()) {
+                        LogUtils.i(
+                            TAG, "hookCallPowerKey",
+                            "假熄屏中来电/通话按电源键 ⇒ 只点亮屏幕，跳过静音/挂断",
+                        )
+                        applyDisplayPower(false)
+                        return true
+                    }
+                    return chain.proceed()
+                }
+            })
+            LogUtils.i(TAG, "hookCallPowerKey", "已挂 InputPolicy#interceptPowerKeyForTelephone")
+            true
+        }.getOrElse {
+            LogUtils.w(TAG, "hookCallPowerKey", "挂载失败：${it.javaClass.simpleName}: ${it.message}")
             false
         }
     }
@@ -532,6 +610,15 @@ internal object FakeScreenHook {
         if (!isArmed()) return chain.proceed()
         return runCatching {
             if (consumeMultiFlag()) return chain.proceed()
+            // 响铃/通话中电源键归系统原生（静音/挂断由系统处理），不参与假熄屏翻转
+            if (isRingingOrInCall()) {
+                if (fakeOffActive.get()) {
+                    LogUtils.i(TAG, "onPowerPress", "响铃/通话中且假熄屏 ⇒ 点亮屏幕并交还系统")
+                    applyDisplayPower(false)
+                    return null
+                }
+                return chain.proceed()
+            }
             // 系统真睡了：交还系统唤醒，我们直调只能把屏"照亮"、CPU 仍在睡
             if (!isSystemInteractive()) return chain.proceed()
 
@@ -543,6 +630,20 @@ internal object FakeScreenHook {
             LogUtils.e(TAG, "onPowerPress", "拦截体异常，放行原生行为：${it.message}")
             chain.proceed()
         }
+    }
+
+    /**
+     * 当前是否正在响铃或通话中（`TelecomManager#isRinging()` / `isInCall()`，
+     * 本机 framework-telecom.jar 实证均为 public 方法，走反射避免编译期隐藏 API 差异）。
+     * 读不到时保守返回 false（按普通按键处理）。
+     */
+    private fun isRingingOrInCall(): Boolean {
+        val ctx = systemContext ?: return false
+        return runCatching {
+            val tm = ctx.getSystemService(Context.TELECOM_SERVICE) ?: return@runCatching false
+            (Reflect.callByName(tm, "isRinging") as? Boolean ?: false) ||
+                (Reflect.callByName(tm, "isInCall") as? Boolean ?: false)
+        }.getOrDefault(false)
     }
 
     /**
