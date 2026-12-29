@@ -1,10 +1,13 @@
 package com.fr.colorostools.hook.hookers
 
+import android.content.Context
 import com.fr.colorostools.hook.HookEnv
 import com.fr.colorostools.ref.Reflect
+import com.fr.colorostools.utils.DexkitUtils
 import com.fr.colorostools.utils.LogUtils
 import io.github.libxposed.api.XposedInterface
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 import java.util.Collections
 
 /**
@@ -26,14 +29,27 @@ import java.util.Collections
  * 名单 getter 清空后各处 `contains` 不再命中。场景类判定（分屏、输入法区域、
  * 儿童模式等）不在此模块处理，保持原生行为。
  *
+ * ## 17.7.16 新增的 BlackCheckHandler 名单层
+ *
+ * 17.7.16 在 `DirectEntranceHandler.handleIntent` 的入口增加 `checkBlack`：先从
+ * `BlackCheckHandler` 取「功能黑名单 / 手势黑名单」，全部应用命中 `needIntercept=true`
+ * 时直接弹「该页面暂不支持」并结束。功能黑名单的预制数据来自 APK 内
+ * `assets/default_blacklist.json`（`type=1` 即命中），拨号 `com.android.contacts`、
+ * 主题商店 `com.heytap.themestore` 等系统应用都在其中——只清 `ConfigTextASFileReader`
+ * 的名单无法覆盖这一层，日志表现为 `DirectEntranceHandler: blacklistCheck false`。
+ *
+ * 这里挂 `BlackCheckHandler.getFunctionBlackList/getGestureBlackList` 两个入口，
+ * 命中时返回逐个应用 `needIntercept=false` 的 `BlacklistInfo` 列表：只撤销名单判定，
+ * `checkBlack` 里的分享页、分屏/悬浮窗、小游戏、游戏模式等其它判定保持原生。
+ *
  * ## 实现原则（性能/功耗）
  *
  * - 全部钩子只做「开关缓存读 + 常量返回」，热路径无反射、无分配、无锁；
  * - 名单 getter 返回 `Collections.emptyList()` 单例，零分配；
  * - 开关每 [SETTING_CHECK_INTERVAL] 次调用采样一次 remote prefs，其余走 volatile 缓存；
  * - 不新增线程、不轮询、不注册广播 / ContentObserver；
- * - 类名 `ConfigTextASFileReader` / `ColorTextAccessibilityService` / `CommonUtils` 均未混淆，
- *   不做 DexKit 扫描。
+ * - 类名 `ConfigTextASFileReader` / `ColorTextAccessibilityService` / `CommonUtils` 均未混淆；
+ *   `BlacklistInfo`（混淆名 `t00`）只在装钩子时解析一次，直连类名不中才走 DexKit 兜底。
  *
  * ## 副作用边界
  *
@@ -47,6 +63,15 @@ internal object DirectServiceUnlockHook {
     private const val CLS_CFG = "com.coloros.direct.setting.romupdate.ConfigTextASFileReader"
     private const val CLS_SVC = "com.coloros.colordirectservice.ColorTextAccessibilityService"
     private const val CLS_UTIL = "com.coloros.direct.setting.util.CommonUtils"
+
+    /** BlackCheckHandler 的两个入口（17.7.16 实证：小写单字母类，方法 a=功能名单 / b=手势名单） */
+    private const val CLS_BLACK_HELPER = "com.coloros.colordirectservice.identify.a"
+
+    /** BlacklistInfo 混淆名（字段 a=包名 b=needIntercept c=isFeatureBlacklist d=fingerBlackDevice） */
+    private const val CLS_BLACKLIST_INFO = "t00"
+    private const val BLACKLIST_INFO_TAG = "BlacklistInfo(packageName="
+    private const val INNER_BLACK_FUNCTION = "com.coloros.colordirectservice.identify.BlackCheckHandler\$getFunctionBlackList\$2"
+    private const val INNER_BLACK_GESTURE = "com.coloros.colordirectservice.identify.BlackCheckHandler\$getGestureBlackList\$2"
 
     /** 系统界面 / 桌面等宿主：默认仍走原生拒绝，避免误触 */
     private val EXCLUDED = setOf(
@@ -101,6 +126,7 @@ internal object DirectServiceUnlockHook {
         count += installCore(cfgCls, svcCls)
         count += installPress(cfgCls)
         count += installShop(utilCls)
+        count += installBlackCheck()
 
         LogUtils.anchor(
             TAG, "install",
@@ -152,6 +178,133 @@ internal object DirectServiceUnlockHook {
             }
         }
         return count
+    }
+
+    // ------------------------------------------------------------ BlackCheckHandler 名单层
+
+    /**
+     * 17.7.16 的 `DirectEntranceHandler.checkBlack` 在应用白名单之前还有一层
+     * `BlackCheckHandler` 名单判定；预制黑名单（assets/default_blacklist.json）里的
+     * `type=1` 应用会在此被整体拒绝。拦截两个静态入口并直接返回全量 `needIntercept=false`
+     * 的结果，保留 `checkBlack` 里分享页/分屏/小游戏/游戏模式等其它判定。
+     */
+    private fun installBlackCheck(): Int {
+        val infoCls = resolveBlacklistInfoClass()
+        if (infoCls == null) {
+            LogUtils.w(TAG, "installBlackCheck", "BlacklistInfo 类不存在，跳过 BlackCheckHandler 名单直通")
+            return 0
+        }
+        val ctor = Reflect.findConstructorByShape(
+            infoCls,
+            listOf(String::class.java, Boolean::class.javaPrimitiveType),
+        )
+        if (ctor == null) {
+            LogUtils.w(TAG, "installBlackCheck", "BlacklistInfo(String,boolean) 构造器不存在，跳过")
+            return 0
+        }
+
+        val methods = resolveBlackCheckMethods()
+        if (methods.isEmpty()) {
+            LogUtils.w(TAG, "installBlackCheck", "BlackCheckHandler 名单入口不存在，跳过")
+            return 0
+        }
+
+        var count = 0
+        for (method in methods) {
+            if (hook(method) { chain ->
+                    val c = config()
+                    if (!c.enabled || !c.unlockApps) return@hook chain.proceed()
+                    val raw = chain.getArg(1) as? List<*> ?: return@hook chain.proceed()
+                    val packages = raw.filterIsInstance<String>()
+                    if (packages.size != raw.size || packages.isEmpty()) return@hook chain.proceed()
+                    if (!c.allowSystemUi && packages.any { it in EXCLUDED }) return@hook chain.proceed()
+                    val list = ArrayList<Any?>(packages.size)
+                    for (pkg in packages) {
+                        val item = runCatching { ctor.newInstance(pkg, false) }.getOrNull()
+                            ?: return@hook chain.proceed()
+                        list.add(item)
+                    }
+                    list
+                }
+            ) count++
+        }
+        return count
+    }
+
+    /**
+     * 两个入口：`com.coloros.colordirectservice.identify.a#a(context, pkgList, cont)`
+     * 与 `#b(context, pkgList, cont)`。类名或方法名被 R8 换掉时，用「谁构造了
+     * BlackCheckHandler$getFunctionBlackList$2 / $getGestureBlackList$2」按 DexKit 反查。
+     */
+    private fun resolveBlackCheckMethods(): List<Method> {
+        val direct = Reflect.classOrNull(HookEnv.classLoader, CLS_BLACK_HELPER)
+        val found = mutableListOf<Method>()
+        if (direct != null) {
+            for (name in arrayOf("a", "b")) {
+                direct.declaredMethods.firstOrNull { m ->
+                    Modifier.isStatic(m.modifiers) && m.name == name && m.parameterCount == 3 &&
+                        m.parameterTypes[0] == Context::class.java &&
+                        m.parameterTypes[1] == List::class.java &&
+                        m.parameterTypes[2].simpleName == "Continuation" &&
+                        m.returnType == Any::class.java
+                }?.let { found.add(it) }
+            }
+        }
+        if (found.size == 2) return found
+
+        val apk = HookEnv.hostApkPath() ?: return found
+        val hits = mutableListOf<Pair<String, String>>()
+        runCatching {
+            DexkitUtils.create(apk) { bridge ->
+                for (inner in arrayOf(INNER_BLACK_FUNCTION, INNER_BLACK_GESTURE)) {
+                    bridge.findMethod {
+                        matcher {
+                            addInvoke {
+                                name("<init>")
+                                declaredClass(inner)
+                            }
+                        }
+                    }.firstOrNull()?.let { hits.add(it.className to it.methodName) }
+                }
+            }
+        }.onFailure {
+            LogUtils.w(TAG, "installBlackCheck", "DexKit 定位名单入口失败：${it.javaClass.simpleName}: ${it.message}")
+        }
+        return hits.mapNotNull { (clsName, methodName) ->
+            Reflect.classOrNull(HookEnv.classLoader, clsName)
+                ?.declaredMethods
+                ?.firstOrNull { it.name == methodName && it.parameterCount == 3 }
+        }.distinct()
+    }
+
+    private fun resolveBlacklistInfoClass(): Class<*>? {
+        val direct = Reflect.classOrNull(HookEnv.classLoader, CLS_BLACKLIST_INFO)
+        if (direct != null && isBlacklistInfo(direct)) return direct
+
+        val apk = HookEnv.hostApkPath() ?: return null
+        var className: String? = null
+        runCatching {
+            DexkitUtils.create(apk) { bridge ->
+                className = bridge.findMethod {
+                    matcher {
+                        usingStrings(BLACKLIST_INFO_TAG)
+                        returnType(String::class.java)
+                    }
+                }.firstOrNull()?.className
+            }
+        }.onFailure {
+            LogUtils.w(TAG, "installBlackCheck", "DexKit 定位 BlacklistInfo 失败：${it.javaClass.simpleName}: ${it.message}")
+        }
+        return Reflect.classOrNull(HookEnv.classLoader, className ?: return null)
+            ?.takeIf { isBlacklistInfo(it) }
+    }
+
+    private fun isBlacklistInfo(cls: Class<*>): Boolean {
+        val fields = cls.declaredFields
+        return fields.size == 4 &&
+            fields.any { it.type == String::class.java } &&
+            fields.count { it.type == Boolean::class.javaPrimitiveType } == 2 &&
+            fields.any { it.type == Integer.TYPE }
     }
 
     // ------------------------------------------------------------ 长按触发参数

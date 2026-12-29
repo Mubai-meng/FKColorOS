@@ -1,5 +1,13 @@
 # FKColorOS 更新日志
 
+## v1.6.6 · 2026-12-29
+
+版本号 1.6.6（196），纯 64 位（arm64-v8a），签名方案 V2 + V3。**修复小布识屏在拨号、主题商店等系统界面仍被拒绝的问题。**
+
+### 修复
+
+- **小布识屏在部分系统界面不可用**：小布识屏 17.7.16 在应用白名单之前新增 `BlackCheckHandler` 名单层，其功能黑名单直接读 APK 内 `assets/default_blacklist.json`，`type=1` 的应用会被 `DirectEntranceHandler.checkBlack` 整体拒绝。拨号 `com.android.contacts`、主题商店 `com.heytap.themestore` 等系统应用都在预制名单里，原有「清空 `ConfigTextASFileReader` 名单」覆盖不到这一层，日志表现为 `DirectEntranceHandler: blacklistCheck false` 后直接结束。新增两个钩子拦截 `BlackCheckHandler.getFunctionBlackList / getGestureBlackList` 入口，按 `needIntercept=false` 重建每个应用的名单结果；分享页、分屏/悬浮窗、小游戏、游戏模式等其它判定保持原生，系统界面与桌面仍由「允许在系统界面与桌面识屏」开关控制。
+
 ## v1.6.5 · 2026-12-29
 
 版本号 1.6.5（195），纯 64 位（arm64-v8a），签名方案 V2 + V3。**适配智慧决策服务 17.33.462 / 文件管理 17.17.0：修复自定义流体云与隐藏安全访问提示。**
