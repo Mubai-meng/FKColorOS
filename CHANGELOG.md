@@ -1,5 +1,19 @@
 # FKColorOS 更新日志
 
+## v1.6.5 · 2026-12-29
+
+版本号 1.6.5（195），纯 64 位（arm64-v8a），签名方案 V2 + V3。**适配智慧决策服务 17.33.462 / 文件管理 17.17.0：修复自定义流体云与隐藏安全访问提示。**
+
+### 修复
+
+- **文件管理「隐藏安全访问提示」17.17.0 失效**：判定/挂载方法从 `w35#n(ViewGroup, FragmentActivity, m33)V` 迁到 `kl1#e(ViewGroup, FragmentActivity, x53)V`，其内部包名解析从 `dw3.e(FragmentActivity)String` 迁到 **`sy3.e(FragmentActivity)String`**（全 APK 仅 `kl1#e` 调 `sy3.e` 两次，已 xref 核实）。主锚点改为候选类列表 `sy3`/`dw3` 中按 `(FragmentActivity)String` 形状命中，返回 null 让宿主走「隐藏容器 + 高度回调 0」分支；`kl1#e` 的布局修正照常执行。旧 helper 类 `sp.d`/`hn.d`/`in.d`/`jn.d` 在 17.17.0 已不存在。
+- **自定义流体云（智慧决策服务 17.33.462）失效**：Kotlin 运行时被 R8 重打包进 `com.oplus.sdp.*`，`COROUTINE_SUSPENDED` 所在枚举从 `kotlin.coroutines.intrinsics.CoroutineSingletons` 变为 **`com.oplus.sdp.cm0.a`**，`suspendedSentinel()` 找不到哨兵 ⇒ `tryHijack` 直接放弃劫持。现按候选类名依次解析（标准类 → `com.oplus.sdp.cm0.a`），并加 DexKit 按 `"COROUTINE_SUSPENDED"` 枚举常量名兜底；`Repository#obtainKouLingData` 的续体参数也从 `kotlin.coroutines.Continuation` 变为 **`com.oplus.sdp.bm0.f`**，形状匹配已显式兼容。
+
+### 已核验仍然有效（无需改动）
+
+- 智慧决策服务 17.33.462：`CommandHandler#checkValidity(ServiceKouLingLinkVo, TextContent)Z`、`DeepLinkData#parseIntent(Context)`、`CardManager#send(Context, MetisData)V` 及调用链均未变；`ServiceKouLingLinkVo` 24 参构造、`PlatformBeen(appName/appPackage)`、`RegularInfo.copy(...)`、`PkgInfo(String,boolean)`、`CardIcon(String,String)` 字段/签名一致；`install_card_context` / `install_card_title` / `bt_text_install` / `bt_text_install_retry` 资源键均存在。
+- 文件管理 17.17.0：`kl1#e` 的关闭分支仍是 `setVisibility(GONE)` + `heightCallback.invoke(0)`；两个选择页（`PickerRecentFragment#initView`、`ga5#initView`）仍经 `kl1.e` 进入。
+
 ## v1.6.4 · 2026-12-10
 
 版本号 1.6.4（194），纯 64 位（arm64-v8a），签名方案 V2 + V3。**ColorOS 17.0.2.301 适配：重定位失效锤点，并修复「隐藏安全访问提示」与「通知图标跟随桌面主题」两个回归。**

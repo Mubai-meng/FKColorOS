@@ -46,8 +46,28 @@ object FluidCloudSeedlingHook {
     private const val CLS_RULE_VO = "com.oplus.ointent.token.RuleVO"
     private const val CLS_ACTION_DATA = "com.oplus.textintent.distribution.bean.ActionData"
     private const val CLS_TEXT_INTENT = "com.oplus.textintent.distribution.bean.TextIntent"
-    private const val CLS_COROUTINE_SINGLETONS = "kotlin.coroutines.intrinsics.CoroutineSingletons"
-    private const val CLS_CONTINUATION = "kotlin.coroutines.Continuation"
+    /**
+     * `COROUTINE_SUSPENDED` 所在枚举的候选类名。
+     *
+     * 标准 Kotlin 运行时里是 `kotlin.coroutines.intrinsics.CoroutineSingletons`；
+     * metis 17.33.462 起 Kotlin 运行时被 R8 重打包进 `com.oplus.sdp.*`，
+     * 枚举变成 `com.oplus.sdp.cm0.a`（枚举常量名 `COROUTINE_SUSPENDED` 未变）。
+     * 都找不到时由 [findSentinelByDexKit] 按枚举常量名兜底。
+     */
+    private val COROUTINE_SINGLETONS_CLASSES = listOf(
+        "kotlin.coroutines.intrinsics.CoroutineSingletons",
+        "com.oplus.sdp.cm0.a",
+    )
+    /**
+     * Kotlin 续体接口的候选类名：
+     * - 标准 Kotlin 运行时：`kotlin.coroutines.Continuation`
+     * - metis 17.33.462：Kotlin 运行时被 R8 重打包为 **`com.oplus.sdp.bm0.f`**
+     *   （同样声明 `getContext()` / `resumeWith(Object)`）
+     */
+    private val CONTINUATION_CLASSES = listOf(
+        "kotlin.coroutines.Continuation",
+        "com.oplus.sdp.bm0.f",
+    )
 
     private const val SIMPLE_TEXT_CONTENT = "TextContent"
 
@@ -144,13 +164,15 @@ object FluidCloudSeedlingHook {
      * 两个引擎的 Repository 里这样的方法都**恰好只有一个**，所以不会歧义。
      */
     private fun findSuspendFetch(cls: Class<*>): Method? {
-        val cont = Reflect.classOrNull(HookEnv.classLoader, CLS_CONTINUATION)
+        val continuations = CONTINUATION_CLASSES.mapNotNull {
+            Reflect.classOrNull(HookEnv.classLoader, it)
+        }
         return cls.declaredMethods.firstOrNull { m ->
             m.parameterCount == 3 &&
                 m.returnType == Any::class.java &&
                 Context::class.java.isAssignableFrom(m.parameterTypes[0]) &&
                 m.parameterTypes[1].simpleName == SIMPLE_TEXT_CONTENT &&
-                (cont == null || cont.isAssignableFrom(m.parameterTypes[2]))
+                (continuations.isEmpty() || continuations.any { it.isAssignableFrom(m.parameterTypes[2]) })
         }
     }
 
@@ -643,16 +665,53 @@ object FluidCloudSeedlingHook {
     @Volatile
     private var suspendedResolved = false
 
-    /** `kotlin.coroutines.intrinsics.CoroutineSingletons.COROUTINE_SUSPENDED` */
+    /** `CoroutineSingletons.COROUTINE_SUSPENDED`（标准 Kotlin 或宿主重打包后的枚举） */
     private fun suspendedSentinel(): Any? {
         if (suspendedResolved) return suspendedCache
         synchronized(this) {
             if (suspendedResolved) return suspendedCache
-            val cls = Reflect.classOrNull(HookEnv.classLoader, CLS_COROUTINE_SINGLETONS)
-            suspendedCache = if (cls == null) null else Reflect.enumValue(cls, "COROUTINE_SUSPENDED")
+            var sentinel: Any? = null
+            for (name in COROUTINE_SINGLETONS_CLASSES) {
+                val cls = Reflect.classOrNull(HookEnv.classLoader, name) ?: continue
+                sentinel = Reflect.enumValue(cls, "COROUTINE_SUSPENDED")
+                if (sentinel != null) break
+            }
+            if (sentinel == null) sentinel = findSentinelByDexKit()
+            suspendedCache = sentinel
             suspendedResolved = true
-            LogUtils.d(TAG, "suspendedSentinel", "COROUTINE_SUSPENDED = $suspendedCache")
-            return suspendedCache
+            LogUtils.d(TAG, "suspendedSentinel", "COROUTINE_SUSPENDED = $sentinel")
+            return sentinel
         }
+    }
+
+    /**
+     * 哨兵类兜底：按枚举常量名字符串找类。
+     *
+     * Kotlin 的 `CoroutineSingletons` 枚举在 `<clinit>` 里用 `"COROUTINE_SUSPENDED"`
+     * 作为枚举名，R8 重打包只会改类名/包名，不会删这个字符串常量。
+     */
+    private fun findSentinelByDexKit(): Any? {
+        val apk = HookEnv.hostApkPath()
+        if (apk.isNullOrEmpty()) return null
+        var sentinel: Any? = null
+        runCatching {
+            com.fr.colorostools.utils.DexkitUtils.create(apk) { bridge ->
+                val classes = bridge.findClass {
+                    matcher { usingStrings("COROUTINE_SUSPENDED") }
+                }
+                for (c in classes) {
+                    val cls = Reflect.classOrNull(HookEnv.classLoader, c.name) ?: continue
+                    val v = Reflect.enumValue(cls, "COROUTINE_SUSPENDED")
+                    if (v != null) {
+                        sentinel = v
+                        LogUtils.i(TAG, "suspendedSentinel", "DexKit 定位哨兵类 ${c.name}")
+                        break
+                    }
+                }
+            }
+        }.onFailure {
+            LogUtils.w(TAG, "suspendedSentinel", "DexKit 定位哨兵类失败：${it.javaClass.simpleName}: ${it.message}")
+        }
+        return sentinel
     }
 }

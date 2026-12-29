@@ -58,6 +58,17 @@ import java.lang.reflect.Method
  *   返回 false 就是「不显示卡片」，与宿主自己的关闭分支一致。
  * - 全 APK 只有这一个 `(FragmentActivity,boolean)Z`，形状唯一性成立。
  *
+ * ## 2026-12-29 适配记录（本机 文件管理 17.17.0 实证）
+ *
+ * 17.17.0 上功能再次失效，与 17.14.2 同类：**承载判定与挂载的方法换了类**。
+ * 判定/挂载方法从 `w35#n(ViewGroup, FragmentActivity, m33)V` 迁到
+ * `kl1#e(ViewGroup, FragmentActivity, x53)V`，其内部调用的包名解析方法从
+ * `dw3.e(FragmentActivity)String` 迁到 **`sy3.e(FragmentActivity)String`**
+ * （全 APK 只有 `kl1#e` 调 `sy3.e` 两次，已 xref 核实；方法体与旧版一致：
+ * getCallingPackage → getApplicationInfo → 可能改用 EXTRA_PACKAGE_NAME，无副作用）。
+ * `kl1#e` 的宿主关闭分支未变：`show == false` 时 `setVisibility(GONE)` +
+ * `heightCallback.invoke(0)` 后 return，所以掐 `sy3.e` 返回 null 即可，布局修正照常执行。
+ *
  * ## 2026-11-29 适配记录（本机 文件管理 17.12.4 实证）
  *
  * 17.12.4 上功能失效，原因只有一条：**helper 类名从 `hn.d` 变成 `sp.d`**，
@@ -132,24 +143,26 @@ internal object FileManagerHook {
     private const val MARK_SHOULD_SHOW = "shouldShowCard="
 
     /**
-     * 17.14.2 的调用方包名解析方法：`dw3.e(FragmentActivity)String`。
+     * 选择页「调用方包名」解析方法所在类的候选（新版在前）：
+     * - **17.17.0：`sy3.e(FragmentActivity)String`**（`kl1#e(ViewGroup, FragmentActivity, x53)V` 调两次）
+     * - 17.14.2：`dw3.e(FragmentActivity)String`（`w35#n(...)` 调两次）
      *
-     * 这是**最干净的新锚点**。`w35#n(ViewGroup, FragmentActivity, m33)` 是「挂载 + 布局修正」
-     * 一体的方法（不是纯判定），整段跳过会让 top inset 不被重置（列表被顶偏、滑不动）。
-     * 但它内部的判定就一句话：`dw3.e(activity)` 返回空 ⇒ 走「隐藏容器 + 回调高度 0」分支。
+     * 这是**最干净的主锚点**。`kl1#e` / `w35#n` 是「挂载 + 布局修正」一体的方法
+     * （不是纯判定），整段跳过会让 top inset 不被重置（列表被顶偏、滑不动）。
+     * 但它内部的判定就一句话：`e(activity)` 返回空 ⇒ 走「隐藏容器 + 回调高度 0」分支。
      * 所以只让 `e()` 返回 null，宿主自己就会完成隐藏与 inset 归零，**不需要跳过任何方法体**。
      *
      * `e()` 的实现只有「取 callingPackage → 查 ApplicationInfo → 可能改用
-     * `EXTRA_PACKAGE_NAME`」，无任何副作用；全 APK 只有 `w35#n` 调它两次（已 xref 核实）。
+     * `EXTRA_PACKAGE_NAME`」，无任何副作用；17.17.0 全 APK 只有 `kl1#e` 调 `sy3.e` 两次（已 xref 核实）。
      */
-    private const val CLS_PICKER_PKG = "dw3"
+    private val PICKER_PKG_CLASSES = listOf("sy3", "dw3")
 
     private const val M_PICKER_PKG = "e"
 
     fun install() {
         val loader = HookEnv.classLoader
 
-        // 第一层（17.14.2+）：判定方法已与挂载/布局合并成 void 方法，旧形状不复存在。
+        // 第一层（17.14.2+/17.17.0）：判定方法已与挂载/布局合并成 void 方法，旧形状不复存在。
         // 改为掐「调用方包名」这个纯取值方法，让宿主自己走「隐藏卡片 + 重置 inset」分支。
         if (hookPickerPackageGate(loader)) return
 
@@ -171,12 +184,12 @@ internal object FileManagerHook {
     }
 
     /**
-     * 17.14.2+ 主路径：让 `dw3.e(FragmentActivity)` 返回 null。
+     * 17.14.2+ 主路径：让 `sy3.e` / `dw3.e(FragmentActivity)` 返回 null。
      *
-     * 宿主 `w35#n` 的完整逻辑（反编译实证）：
+     * 宿主 `kl1#e` / `w35#n` 的完整逻辑（反编译实证）：
      *
      * ```
-     * String pkg = dw3.e(activity);
+     * String pkg = sy3.e(activity);
      * boolean show = (activity instanceof PickerActivity) && pkg != null && pkg.length() != 0;
      * Log("PickerSecureAccessHelper", "shouldShowCard=" + show + " package=" + pkg);
      * if (!show) {
@@ -194,34 +207,37 @@ internal object FileManagerHook {
      * 返回 true 表示已安装（旧形状路径无需再试）。
      */
     private fun hookPickerPackageGate(loader: ClassLoader): Boolean {
-        val cls = Reflect.classOrNull(loader, CLS_PICKER_PKG) ?: return false
-        val method = cls.declaredMethods.firstOrNull {
-            it.name == M_PICKER_PKG &&
-                it.parameterCount == 1 &&
-                it.parameterTypes[0].name == FRAGMENT_ACTIVITY &&
-                it.returnType == String::class.java
-        } ?: return false
+        for (name in PICKER_PKG_CLASSES) {
+            val cls = Reflect.classOrNull(loader, name) ?: continue
+            val method = cls.declaredMethods.firstOrNull {
+                it.name == M_PICKER_PKG &&
+                    it.parameterCount == 1 &&
+                    it.parameterTypes[0].name == FRAGMENT_ACTIVITY &&
+                    it.returnType == String::class.java
+            } ?: continue
 
-        val ok = runCatching {
-            HookEnv.module.hook(method).intercept(object : XposedInterface.Hooker {
-                override fun intercept(chain: XposedInterface.Chain): Any? {
-                    if (!hideSecureTip()) return chain.proceed()
-                    val activity = chain.getArg(0)
-                    // 只在文件管理自己的进程里生效（防御：同签名方法被别处复用时不误伤）
-                    val ctx = activity as? Context
-                    if (ctx != null && ctx.packageName != HookEnv.PKG_FILE_MANAGER) return chain.proceed()
-                    // 返回 null ⇒ 宿主判定 show=false ⇒ 隐藏容器 + 高度回调 0（inset 重置）
-                    return null
-                }
-            })
-            LogUtils.anchor(
-                TAG, "install",
-                "已挂 $CLS_PICKER_PKG#$M_PICKER_PKG（返回 null 让宿主走隐藏+inset 重置分支，隐藏安全访问提示=${hideSecureTip()}）",
-            )
-        }.onFailure {
-            LogUtils.w(TAG, "install", "挂 $CLS_PICKER_PKG#$M_PICKER_PKG 失败：${it.javaClass.simpleName}: ${it.message}")
-        }.isSuccess
-        return ok
+            val ok = runCatching {
+                HookEnv.module.hook(method).intercept(object : XposedInterface.Hooker {
+                    override fun intercept(chain: XposedInterface.Chain): Any? {
+                        if (!hideSecureTip()) return chain.proceed()
+                        val activity = chain.getArg(0)
+                        // 只在文件管理自己的进程里生效（防御：同签名方法被别处复用时不误伤）
+                        val ctx = activity as? Context
+                        if (ctx != null && ctx.packageName != HookEnv.PKG_FILE_MANAGER) return chain.proceed()
+                        // 返回 null ⇒ 宿主判定 show=false ⇒ 隐藏容器 + 高度回调 0（inset 重置）
+                        return null
+                    }
+                })
+                LogUtils.anchor(
+                    TAG, "install",
+                    "已挂 $name#$M_PICKER_PKG（返回 null 让宿主走隐藏+inset 重置分支，隐藏安全访问提示=${hideSecureTip()}）",
+                )
+            }.onFailure {
+                LogUtils.w(TAG, "install", "挂 $name#$M_PICKER_PKG 失败：${it.javaClass.simpleName}: ${it.message}")
+            }.isSuccess
+            if (ok) return true
+        }
+        return false
     }
 
     /**
