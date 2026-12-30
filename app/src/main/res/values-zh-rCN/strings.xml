@@ -1546,6 +1546,15 @@
     <string name="desktop_theme_icon_enable">通知图标跟随桌面主题</string>
     <string name="desktop_theme_icon_enable_summary">状态栏与悬浮通知改用桌面当前主题图标</string>
 
+    <!-- 分享面板：一加互传图标跟随系统（宿主 com.android.intentresolver） -->
+    <string name="share_panel_title">分享面板</string>
+    <string name="share_panel_icon_enable">一加互传图标跟随系统</string>
+    <string name="share_panel_icon_enable_summary">分享面板中的一加互传图标改用系统圆角与夜间配色</string>
+    <string name="share_panel_bluetooth_dark_enable">蓝牙图标跟随深色模式</string>
+    <string name="share_panel_bluetooth_dark_enable_summary">分享面板中的蓝牙图标改用深色底与白色蓝牙图形</string>
+    <string name="share_panel_shape_enable">分享面板图标形状统一</string>
+    <string name="share_panel_shape_enable_summary">分享面板中的应用图标与「更多」图标统一使用系统圆角形状</string>
+
     <!-- 系统桌面：隐藏应用（宿主 com.android.launcher） -->
     <string name="launcher_hidden_section_root">隐藏应用</string>
     <string name="launcher_hidden_title">隐藏应用</string>

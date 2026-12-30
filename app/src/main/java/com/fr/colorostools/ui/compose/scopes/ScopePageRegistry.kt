@@ -35,6 +35,7 @@ import com.fr.colorostools.ui.compose.scopes.apps.OplusKeyboardQwertySpec
 import com.fr.colorostools.ui.compose.scopes.apps.OplusKeyboardSpec
 import com.fr.colorostools.ui.compose.scopes.apps.OplusKeyboardT9Spec
 import com.fr.colorostools.ui.compose.scopes.apps.QuickAppServiceSpec
+import com.fr.colorostools.ui.compose.scopes.apps.SharePanelSpec
 import com.fr.colorostools.ui.compose.scopes.apps.ThemeStoreSpec
 import com.fr.colorostools.ui.compose.scopes.apps.WeatherSpec
 import com.fr.colorostools.ui.compose.scopes.apps.fluidCloudSpecs
@@ -413,6 +414,7 @@ object ScopePageRegistry {
         "oplus_keyboard",
         "aod",
         "lock_screen",
+        "share_panel",
         "float_window",
         "system_framework",
         "application",
@@ -485,6 +487,8 @@ object ScopePageRegistry {
         "float_window" to R.string.FloatWindow,
         // 系统框架：system_server 分类顶层节点（2026-11-16 用户指定新增），同浮窗一样无 App 名可借
         "system_framework" to R.string.SystemFramework,
+        // 分享面板：宿主 IntentResolver 的 App 标签与功能名不一致，覆盖为「分享面板」
+        "share_panel" to R.string.share_panel_title,
         "application" to R.string.Application,
         "miscellaneous" to R.string.Miscellaneous,
         // 排序页不是功能树 root，登记标题只为顶栏兜底标题（经 page() 进入时用入口行标题）
@@ -586,6 +590,8 @@ object ScopePageRegistry {
         "launcher_hidden_apps" to "launcher_hidden_apps",
         // 锁屏通知区域下移（无旧 nav id 的新页）：lock_screen 顶层节点，自映射让搜索索引能解析
         "lock_screen" to "lock_screen",
+        // 分享面板（无旧 nav id 的新页）：自映射让搜索索引与树导航都能按 pageKey 解析
+        "share_panel" to "share_panel",
         // 浮窗八功能（无旧 nav id 的新页）：float_window 顶层节点，自映射让搜索索引能解析
         "float_window" to "float_window",
         // 天气三功能（无旧 nav id 的新页）：自映射让搜索索引与树导航都能按 pageKey 解析
@@ -619,6 +625,8 @@ object ScopePageRegistry {
         // 系统界面（宿主 com.android.systemui，lock_screen 顶层节点，treeOrder 已含此键）：
         // 锁屏通知区域下移 + 通知图标使用桌面主题图标两项，同页不同开关
         register(LockScreenSpec)
+        // 分享面板（宿主 com.android.intentresolver）：一加互传图标跟随系统形状与深色模式
+        register(SharePanelSpec)
         // 浮窗八功能：system_server + 系统桌面两宿主（float_window 顶层节点，treeOrder 已含此键）
         register(FloatWindowSpec)
         // 系统框架：system_server 分类顶层节点（system_framework，treeOrder 已含此键）

@@ -1737,6 +1737,15 @@
     <string name="desktop_theme_icon_enable">Use desktop theme icons for notifications</string>
     <string name="desktop_theme_icon_enable_summary">Status bar and floating notifications use the launcher current theme icon</string>
 
+    <!-- 分享面板：一加互传图标跟随系统（宿主 com.android.intentresolver） -->
+    <string name="share_panel_title">Share panel</string>
+    <string name="share_panel_icon_enable">Match system icon shape and dark mode for OnePlus Share</string>
+    <string name="share_panel_icon_enable_summary">Use the system corner radius and night colors for the OnePlus Share icon in the share panel</string>
+    <string name="share_panel_bluetooth_dark_enable">Dark mode for the Bluetooth icon</string>
+    <string name="share_panel_bluetooth_dark_enable_summary">Use a dark tile and white Bluetooth glyph in the share panel</string>
+    <string name="share_panel_shape_enable">Unify share panel icon shapes</string>
+    <string name="share_panel_shape_enable_summary">Apply the system corner shape to share panel icons, including the More tile</string>
+
     <!-- 系统桌面：隐藏应用（宿主 com.android.launcher） -->
     <string name="launcher_hidden_section_root">Hidden apps</string>
     <string name="launcher_hidden_title">Hidden apps</string>

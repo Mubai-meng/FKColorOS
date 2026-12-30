@@ -24,6 +24,7 @@ import com.fr.colorostools.hook.hookers.LauncherMenuHook
 import com.fr.colorostools.hook.hookers.MarketDownloadDecoupleHook
 import com.fr.colorostools.hook.hookers.OplusKeyboardHook
 import com.fr.colorostools.hook.hookers.ScreenshotSecureHook
+import com.fr.colorostools.hook.hookers.SharePanelIconHook
 import com.fr.colorostools.hook.hookers.ThemeStoreHook
 import com.fr.colorostools.hook.hookers.UsbDebugHook
 import com.fr.colorostools.hook.hookers.WeatherNoBrowserHook
@@ -186,6 +187,11 @@ class MainHook : XposedModule() {
             LogUtils.anchor(TAG, via, "系统界面宿主命中（$pkg），安装锁屏通知偏移 + 桌面主题图标 Hooker")
             KeyguardNotificationOffsetHook.install()
             DesktopThemeIconHook.install()
+        }
+        // 系统分享面板（IntentResolver）：一加互传图标跟随系统形状与深色模式
+        if (pkg == HookEnv.PKG_INTENT_RESOLVER) {
+            LogUtils.anchor(TAG, via, "分享面板宿主命中（$pkg），安装一加互传图标 Hooker")
+            SharePanelIconHook.install()
         }
         // 天气 App（系统天气）：不外跳浏览器（startActivity 级拦截）+ 净化（隐藏广告/运营卡片）
         if (pkg == HookEnv.PKG_WEATHER) {

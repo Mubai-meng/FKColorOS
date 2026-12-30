@@ -23,6 +23,9 @@ object HookEnv {
     /** 系统界面（SystemUI）：WMShell 侧宿主 */
     const val PKG_SYSTEMUI = "com.android.systemui"
 
+    /** 系统分享面板（IntentResolver）：分享面板应用网格宿主 */
+    const val PKG_INTENT_RESOLVER = "com.android.intentresolver"
+
     /**
      * system_server 的作用域名。libxposed「现代模块」用 `system`（LSPosed 显示为「系统框架」）；
      * 只有历史/传统模块才把它叫 `android` —— 现代模块里 `android` 指的是系统弹窗进程，切勿混用。

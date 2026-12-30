@@ -10,7 +10,13 @@
 
 ## v1.6.5 · 2026-12-29
 
-版本号 1.6.5（195），纯 64 位（arm64-v8a），签名方案 V2 + V3。**适配智慧决策服务 17.33.462 / 文件管理 17.17.0：修复自定义流体云与隐藏安全访问提示。**
+版本号 1.6.5（195），纯 64 位（arm64-v8a），签名方案 V2 + V3。**适配智慧决策服务 17.33.462 / 文件管理 17.17.0：修复自定义流体云与隐藏安全访问提示；新增分享面板一加互传图标适配。**
+
+### 新增
+
+- **分享面板：一加互传图标跟随系统**：`com.android.intentresolver` 的 `OplusResolverRecyclerAdapter` 会把 `com.coloros.oshare` 条目单独识别为 `TYPE_OSHARE`，并显示固定的 `COUILottieOShareLogo`（`raw/anim_oshare_logo`，白色圆角底 + 蓝色 logo，无 night 变体）；`com.coloros.oshare` 自身的 `ic_launcher` 也只是 `res/S5.png` 固定位图，所以分享面板里的「一加互传」不会跟随系统圆角或深色模式。新增 `SharePanelIconHook` 在该条目绑定完成后隐藏 Lottie、显示普通 `RoundedRectImageView`，优先复用系统 `mBitmapIcon` 的 alpha/圆角/阴影形状，重绘 #2B2B2B/白色底与蓝色 OShare 官方矢量 logo；取不到 base 时按桌面 `smooth_corner / 150` 与 `smooth_weight` 同口径在 Bitmap 层预先裁出圆角（深色底 #2B2B2B 与其他图标一致）；Bitmap 按尺寸、夜间模式与圆角值缓存，不挂绘制钩子、不启动定时任务。还兜住 `OplusResolverRecyclerAdapter$$ExternalSyntheticLambda0#accept` 的异步回调，避免 `getOrLoadItem` 二次 `setImageBitmap` 把图标覆盖回白色原图；夜间判断同时参考应用/系统 Configuration、`Settings.Secure[ui_night_mode]` 与 `UiModeManager`。功能入口在「分享面板」页，宿主作用域 `com.android.intentresolver`。
+- **分享面板：蓝牙图标跟随深色模式**：蓝牙分享目标使用固定 `bt_app_ic.png`（蓝色底 + 白色蓝牙）。新增 `OplusLoadIconTask#loadItemForResolveInfo` 后置处理，在夜间模式下把蓝色底重绘为 `#2B2B2B`、保留白色图形与 alpha 圆角/阴影。
+- **分享面板：图标形状统一**：同样在 `OplusLoadIconTask#loadItemForResolveInfo` 处理普通应用图标，并在 `OplusResolverRecyclerAdapter` 的「更多」TYPE_MORE 图标上补一次处理，按系统 `smooth_corner` / `smooth_weight` 统一圆角形状。以上两个功能由分享面板页面的两个独立开关控制。
 
 ### 修复
 
